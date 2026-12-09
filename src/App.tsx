@@ -2,8 +2,6 @@ import {
   Activity,
   AlertTriangle,
   Archive,
-  ArrowDown,
-  ArrowUp,
   BookOpen,
   CalendarDays,
   Check,
@@ -62,6 +60,7 @@ import {
   needAnchors,
   strengthAnchors,
 } from "./cansData";
+import { ageAt, applicability, compareScore, completeCoverage, resultCounts, sourceEvidence, type Context } from "./scoring";
 
 type Tab = "score" | "results" | "compare" | "archive";
 type ThemeMode = "light" | "dark";
@@ -109,6 +108,11 @@ interface Assessment {
   finalItemNotes: Record<string, string | undefined>;
   finalNotes: string;
   finalizedAt?: string;
+  context?: Context;
+  fusionEvidence?: Record<string, string>;
+  verifiedScoring?: true;
+  legacyReview?: boolean;
+  legacyFusion?: { scores: Assessment["finalScores"]; notes: Assessment["finalItemNotes"]; finalizedAt?: string };
   updatedAt: string;
 }
 
@@ -130,6 +134,7 @@ interface ItemGuidanceOverride {
   updatedAt: string;
 }
 
+
 interface ManualDetail {
   title: string;
   manualTitle: string;
@@ -146,6 +151,16 @@ interface ItemInfoState {
   loading: boolean;
 }
 
+interface ManualScoreHint {
+  score: number;
+  text: string;
+}
+
+interface ParsedManualDetail {
+  description: string;
+  scoreHints: ManualScoreHint[];
+}
+
 interface DomainStats {
   domain: CansDomain;
   answered: number;
@@ -155,7 +170,6 @@ interface DomainStats {
   usefulStrengths: number;
   missingStrengths: number;
   binaryYes: number;
-  index: number;
 }
 
 interface NeedBand {
@@ -169,23 +183,15 @@ interface NeedBand {
 interface StrengthPoint {
   item: CansItem;
   raw: number | undefined;
-  value: number;
+  value: number | undefined;
 }
 
 interface FusionDraft {
   scores: Record<string, number | undefined>;
   notes: Record<string, string | undefined>;
+  evidence: Record<string, string>;
 }
 
-interface ManualScoreHint {
-  score: number;
-  text: string;
-}
-
-interface ParsedManualDetail {
-  description: string;
-  scoreHints: ManualScoreHint[];
-}
 
 interface EncryptedBackup {
   format: "CANS Studio encrypted backup";
@@ -217,7 +223,6 @@ interface BackupDialogState {
 
 const storageKey = "cans-studio-state-v4";
 const previousStorageKey = "cans-studio-state-v3";
-const obsoleteStorageKeys = ["cans-studio-state-v1", "cans-studio-state-v2"];
 const themeKey = "cans-studio-theme";
 const finalAdministrationId = "final-assessment";
 const backupIterations = 600_000;
@@ -356,7 +361,13 @@ const sanitizeState = (value: StoredStateInput): StoredState => ({
   })),
   assessments: (value.assessments ?? []).map((assessment) => ({
     ...assessment,
-    status: assessment.status ?? "draft",
+    status: assessment.verifiedScoring ? assessment.status ?? "draft" : "draft",
+    legacyReview: assessment.legacyReview ?? (!assessment.verifiedScoring &&
+      [assessment.finalScores, ...(assessment.administrations ?? []).map((source) => source.scores)]
+        .some((scores) => Object.values(scores ?? {}).includes(0))),
+    legacyFusion: assessment.legacyFusion ?? (!assessment.verifiedScoring && Object.keys(assessment.finalScores ?? {}).length
+      ? { scores: assessment.finalScores, notes: assessment.finalItemNotes ?? {}, finalizedAt: assessment.finalizedAt }
+      : undefined),
     administrations: (assessment.administrations ?? []).map((administration) => ({
       ...administration,
       status: administration.status ?? "in_progress",
@@ -372,7 +383,7 @@ const sanitizeState = (value: StoredStateInput): StoredState => ({
   })),
 });
 
-const parseState = (value: unknown): StoredState => {
+export const parseState = (value: unknown): StoredState => {
   if (!value || typeof value !== "object") throw new Error("Formato non valido");
   const candidate = value as Partial<StoredStateInput>;
   if (
@@ -386,14 +397,12 @@ const parseState = (value: unknown): StoredState => {
 
 const loadState = (): StoredState => {
   try {
-    obsoleteStorageKeys.forEach((key) => localStorage.removeItem(key));
     const current =
       localStorage.getItem(storageKey) ??
       localStorage.getItem(previousStorageKey);
     if (current) {
       const state = parseState(JSON.parse(current));
       localStorage.setItem(storageKey, JSON.stringify(state));
-      localStorage.removeItem(previousStorageKey);
       const selectedAssessment = state.assessments.find(
         (assessment) => assessment.id === state.selectedAssessmentId,
       );
@@ -445,10 +454,8 @@ const flattenItems = (instrument: CansInstrument) =>
     domain.items.map((item) => ({ domain, item })),
   );
 
-const effectiveScore = (value: number | undefined) => value ?? 0;
-
 const scoreLabel = (item: CansItem, value: number | undefined) => {
-  if (value === undefined) return "0 predefinito (non inserito)";
+  if (value === undefined) return "Non valutato";
   if (item.kind === "strength") return strengthAnchors[value] ?? String(value);
   if (item.kind === "binary") return binaryAnchors[value] ?? String(value);
   return needAnchors[value] ?? String(value);
@@ -474,21 +481,14 @@ const getStats = (
 ): DomainStats[] =>
   instrument.domains.map((domain) => {
     const items = domainItems(domain);
-    const scored = items.map((item) => ({
-      item,
-      value: effectiveScore(scores[item.id]),
-      entered: scores[item.id] !== undefined,
-    }));
-    const rawIndex =
-      scored.reduce((sum, entry) => {
-        if (entry.item.kind === "binary") return sum + (entry.value === 1 ? 0.8 : 0);
-        if (entry.item.kind === "strength") return sum + (3 - entry.value) / 3;
-        return sum + entry.value / 3;
-      }, 0) / Math.max(items.length, 1);
+    const scored = items.flatMap((item) => {
+      const value = scores[item.id];
+      return value === undefined ? [] : [{ item, value }];
+    });
 
     return {
       domain,
-      answered: scored.filter((entry) => entry.entered).length,
+      answered: scored.length,
       total: items.length,
       actionable: scored.filter(
         (entry) => entry.item.kind === "need" && entry.value >= 2,
@@ -505,7 +505,6 @@ const getStats = (
       binaryYes: scored.filter(
         (entry) => entry.item.kind === "binary" && entry.value === 1,
       ).length,
-      index: Math.round(Math.min(1, rawIndex) * 100) / 100,
     };
   });
 
@@ -523,11 +522,11 @@ const getNeedBands = (
       const needs = domain.items.filter((item) => item.kind === "need");
       const counts: [number, number, number, number] = [0, 0, 0, 0];
       needs.forEach((item) => {
-        const value = effectiveScore(scores[item.id]);
-        counts[value as 0 | 1 | 2 | 3] += 1;
+        const value = scores[item.id];
+        if (value !== undefined) counts[value as 0 | 1 | 2 | 3] += 1;
       });
       const answered = needs.filter((item) => scores[item.id] !== undefined).length;
-      const denominator = Math.max(needs.length, 1);
+      const denominator = Math.max(answered, 1);
       const percentages = counts.map((count) => count / denominator) as [
         number,
         number,
@@ -543,7 +542,7 @@ const getNeedBands = (
           percentages[0],
           percentages[0] + percentages[1],
           percentages[0] + percentages[1] + percentages[2],
-          needs.length ? 1 : 0,
+          answered ? 1 : 0,
         ],
       };
     });
@@ -559,7 +558,7 @@ const getStrengthPoints = (
       return {
         item,
         raw,
-        value: 3 - effectiveScore(raw),
+        value: raw === undefined ? undefined : 3 - raw,
       };
     });
 
@@ -572,54 +571,41 @@ const getTriggeredModuleIds = (
       .filter(
         ({ item }) =>
           item.opensModule &&
-          effectiveScore(scores[item.id]) > 0,
+          (scores[item.id] ?? 0) > 0,
       )
       .map(({ item }) => item.opensModule as string),
   );
 
-const getActivatedModuleIds = (
-  instrument: CansInstrument,
-  scores: Record<string, number | undefined>,
-) => {
-  const moduleIds = getTriggeredModuleIds(instrument, scores);
-  instrument.domains
-    .filter(
-      (domain) =>
-        domain.type !== "core" &&
-        domain.type !== "transition" &&
-        domain.items.some((item) => scores[item.id] !== undefined),
-    )
-    .forEach((domain) => moduleIds.add(domain.id));
-  return moduleIds;
+
+const getCompletion = applicability;
+
+const exportScoreLabel = (item: CansItem, value: number | undefined, coverage: ReturnType<typeof applicability>) => {
+  if (coverage.ids.has(item.id)) return scoreLabel(item, value);
+  const reason = coverage.undetermined.has(item.id) ? "Applicabilità da confermare" : "N/A";
+  return value === undefined ? reason : `${reason} · punteggio storico conservato`;
 };
 
-const getApplicableDomains = (
-  instrument: CansInstrument,
-  scores: Record<string, number | undefined>,
-) => {
-  const moduleIds = getActivatedModuleIds(instrument, scores);
-  return instrument.domains.filter(
-    (domain) =>
-      domain.type === "core" ||
-      domain.type === "transition" ||
-      moduleIds.has(domain.id),
-  );
+const fusionScores = (assessment: Assessment) => Object.fromEntries(
+  Object.entries(assessment.finalScores).filter(([id]) =>
+    !assessment.verifiedScoring || assessment.fusionEvidence?.[id] === sourceEvidence(assessment.administrations, id).fingerprint),
+);
+
+const assessmentCoverage = (assessment: Assessment, patient?: Patient) =>
+  applicability(getInstrument(assessment.instrumentId), fusionScores(assessment),
+    ageAt(patient?.birthDate ?? "", assessment.date), assessment.context ?? {});
+
+const isFinal = (assessment: Assessment, patient?: Patient) => {
+  if (assessment.status !== "final" || !assessment.verifiedScoring) return false;
+  const coverage = assessmentCoverage(assessment, patient);
+  return completeCoverage(coverage);
 };
 
-const getCompletion = (
-  instrument: CansInstrument,
-  scores: Record<string, number | undefined>,
-) => {
-  const items = getApplicableDomains(instrument, scores).flatMap((domain) =>
-    domain.items.map((item) => ({ domain, item })),
-  );
-  const completed = items.filter(({ item }) => scores[item.id] !== undefined).length;
-  return {
-    completed,
-    total: items.length,
-    percentage: items.length ? Math.round((completed / items.length) * 100) : 0,
-  };
-};
+const canFinalize = (coverage: ReturnType<typeof applicability>, assessment: Assessment, draft: FusionDraft) =>
+  completeCoverage(coverage) &&
+  [...coverage.ids].every((id) => {
+    const source = sourceEvidence(assessment.administrations, id);
+    return source.fingerprint === draft.evidence[id] && (!source.discordant || Boolean(draft.notes[id]?.trim()));
+  });
 
 const statusLabel = (status: AdministrationStatus) => {
   if (status === "completed") return "Completata";
@@ -671,7 +657,7 @@ const deriveBackupKey = async (
   );
 };
 
-const encryptBackup = async (
+export const encryptBackup = async (
   state: StoredState,
   passphrase: string,
 ): Promise<EncryptedBackup> => {
@@ -715,7 +701,7 @@ const isEncryptedBackup = (value: unknown): value is EncryptedBackup => {
   );
 };
 
-const decryptBackup = async (
+export const decryptBackup = async (
   backup: EncryptedBackup,
   passphrase: string,
 ): Promise<StoredState> => {
@@ -795,8 +781,27 @@ const mergeById = <T extends { id: string }>(
   return Array.from(merged.values());
 };
 
+const publicDemo = import.meta.env.MODE === "demo";
+
+function demoState(): StoredState {
+  const state = emptyState();
+  const patient = { id: "demo-nora", code: "DEMO-NORA", firstName: "Nora", lastName: "Esempio", birthDate: "2017-06-15", createdAt: "2026-12-09" };
+  const assessment = createAssessment(patient.id, "cans-5-17", 0);
+  assessment.date = "2026-12-09";
+  assessment.context = { caregiver: "yes", placement: "none" };
+  assessment.administrations[0].label = "Famiglia";
+  assessment.administrations.push({ ...createAdministration(2), label: "Scuola" });
+  return { ...state, patients: [patient], assessments: [assessment], selectedPatientId: patient.id,
+    selectedAssessmentId: assessment.id, selectedAdministrationId: assessment.administrations[0].id };
+}
+
 function App() {
-  const [state, setState] = useState<StoredState>(() => loadState());
+  const [demo, setDemo] = useState(publicDemo);
+  return <Workspace key={String(demo)} demo={demo} switchMode={publicDemo ? undefined : () => setDemo(!demo)} />;
+}
+
+function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => void }) {
+  const [state, setState] = useState<StoredState>(() => demo ? demoState() : loadState());
   const [theme, setTheme] = useState<ThemeMode>(() =>
     localStorage.getItem(themeKey) === "dark" ? "dark" : "light",
   );
@@ -817,8 +822,8 @@ function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    localStorage.setItem(storageKey, JSON.stringify(state));
-  }, [state]);
+    if (!demo) localStorage.setItem(storageKey, JSON.stringify(state));
+  }, [state, demo]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -849,7 +854,7 @@ function App() {
       (assessment) => assessment.id === state.selectedAssessmentId,
     ) ?? patientAssessments[0];
   const viewingFinal =
-    selectedAssessment?.status === "final" &&
+    selectedAssessment && (isFinal(selectedAssessment, selectedPatient) || state.selectedAdministrationId === finalAdministrationId) &&
     state.selectedAdministrationId === finalAdministrationId;
   const selectedAdministration = viewingFinal
     ? undefined
@@ -860,12 +865,12 @@ function App() {
     selectedAssessment
     ? {
         id: finalAdministrationId,
-        label: "Valutazione finale",
+        label: isFinal(selectedAssessment, selectedPatient) ? "Valutazione finale" : "Bozza di fusione",
         respondentRole: "Fusione delle sottosomministrazioni",
         clinician: "",
         date: selectedAssessment.finalizedAt?.slice(0, 10) ?? selectedAssessment.date,
         status: "completed",
-        scores: selectedAssessment.finalScores,
+        scores: fusionScores(selectedAssessment),
         itemNotes: selectedAssessment.finalItemNotes,
         notes: selectedAssessment.finalNotes,
         updatedAt: selectedAssessment.finalizedAt ?? selectedAssessment.updatedAt,
@@ -873,8 +878,10 @@ function App() {
     : selectedAdministration;
   const instrument = getInstrument(selectedAssessment?.instrumentId ?? "cans-5-17");
   const allItems = useMemo(() => flattenItems(instrument), [instrument]);
-  const completion = getCompletion(instrument, scoringAdministration?.scores ?? {});
-  const finalCompletion = getCompletion(instrument, selectedAssessment?.finalScores ?? {});
+  const age = ageAt(selectedPatient?.birthDate ?? "", selectedAssessment?.date ?? "");
+  const context = selectedAssessment?.context ?? {};
+  const completion = getCompletion(instrument, scoringAdministration?.scores ?? {}, age, context);
+  const finalCompletion = getCompletion(instrument, selectedAssessment ? fusionScores(selectedAssessment) : {}, age, context);
 
   const normalizedQuery = query.trim().toLocaleLowerCase("it");
   const filteredPatients = patients.filter((patient) =>
@@ -884,18 +891,15 @@ function App() {
       .includes(normalizedQuery),
   );
 
-  const finalAssessments = patientAssessments
+  const comparableAssessments = patientAssessments
     .filter(
       (assessment) =>
-        assessment.status === "final" &&
+        Object.values(assessment.finalScores).some((value) => value !== undefined) &&
         assessment.instrumentId === selectedAssessment?.instrumentId,
     )
     .sort((left, right) => left.date.localeCompare(right.date));
-  const currentFinalIndex = finalAssessments.findIndex(
-    (assessment) => assessment.id === selectedAssessment?.id,
-  );
-  const previousAssessment =
-    currentFinalIndex > 0 ? finalAssessments[currentFinalIndex - 1] : undefined;
+  const previousAssessment = comparableAssessments.filter((entry) => entry.id !== selectedAssessment?.id &&
+    entry.date <= (selectedAssessment?.date ?? "")).at(-1);
 
   const updateState = (recipe: (current: StoredState) => StoredState) =>
     setState((current) => recipe(current));
@@ -982,7 +986,15 @@ function App() {
       ...current,
       assessments: current.assessments.map((assessment) =>
         assessment.id === selectedAssessment.id
-          ? { ...assessment, ...patch, updatedAt: nowIso() }
+          ? {
+              ...assessment,
+              ...patch,
+              context: patch.date !== undefined && patch.date !== assessment.date
+                ? { ...assessment.context, transitionConfirmed: false }
+                : patch.context ?? assessment.context,
+              status: "draft",
+              updatedAt: nowIso(),
+            }
           : assessment,
       ),
     }));
@@ -1051,8 +1063,10 @@ function App() {
   };
 
   const openItemInfo = async (item: CansItem) => {
+    if (publicDemo || demo) { setInfoState({ item, loading: false }); return; }
     setInfoState({ item, loading: true });
-    const module = await import("./itemDetails.json");
+    const module = import.meta.env.MODE !== "demo" ? await import("./itemDetails.json") : undefined;
+    if (!module) return;
     const details = module.default as Record<string, ManualDetail>;
     setInfoState({ item, detail: details[item.id], loading: false });
   };
@@ -1082,6 +1096,7 @@ function App() {
     });
     setNotice("Ripristinato il testo originale del manuale.");
   };
+
 
   const addAdministration = () => {
     if (!selectedAssessment) return;
@@ -1143,41 +1158,27 @@ function App() {
 
   const startFusion = () => {
     if (!selectedAssessment) return;
-    const scores = { ...selectedAssessment.finalScores };
-    const notes = { ...selectedAssessment.finalItemNotes };
+    const scores: FusionDraft["scores"] = {};
+    const notes: FusionDraft["notes"] = {};
+    const evidence: FusionDraft["evidence"] = {};
     allItems.forEach(({ item }) => {
-      if (scores[item.id] !== undefined) return;
-      const hasAnyEnteredScore = selectedAssessment.administrations.some(
-        (administration) => administration.scores[item.id] !== undefined,
-      );
-      if (!hasAnyEnteredScore) return;
-      const values = selectedAssessment.administrations
-        .map((administration) =>
-          effectiveScore(administration.scores[item.id]),
-        );
-      const unique = Array.from(new Set(values));
-      if (unique.length === 1) scores[item.id] = unique[0];
+      const source = sourceEvidence(selectedAssessment.administrations, item.id);
+      evidence[item.id] = source.fingerprint;
+      if (selectedAssessment.fusionEvidence?.[item.id] === source.fingerprint) {
+        scores[item.id] = selectedAssessment.finalScores[item.id] ?? source.proposal;
+        notes[item.id] = selectedAssessment.finalItemNotes[item.id];
+      } else {
+        scores[item.id] = source.proposal;
+      }
     });
-    setFusionDraft({ scores, notes });
-    setShowOnlyDiscordant(true);
+    setFusionDraft({ scores, notes, evidence });
+    setShowOnlyDiscordant(false);
   };
 
-  const saveFusion = () => {
+  const saveFusion = (final: boolean) => {
     if (!selectedAssessment || !fusionDraft) return;
-    const scoredBySources = new Set(
-      selectedAssessment.administrations.flatMap((administration) =>
-        Object.entries(administration.scores)
-          .filter(([, value]) => value !== undefined)
-          .map(([itemId]) => itemId),
-      ),
-    );
-    const unresolved = Array.from(scoredBySources).filter(
-      (itemId) => fusionDraft.scores[itemId] === undefined,
-    );
-    if (unresolved.length) {
-      setNotice(`Restano ${unresolved.length} item da decidere nella fusione.`);
-      return;
-    }
+    const coverage = applicability(instrument, fusionDraft.scores, age, context);
+    if (final && !canFinalize(coverage, selectedAssessment, fusionDraft)) return;
     const finalizedAt = nowIso();
     updateState((current) => ({
       ...current,
@@ -1186,10 +1187,13 @@ function App() {
         assessment.id === selectedAssessment.id
           ? {
               ...assessment,
-              status: "final",
-              finalScores: fusionDraft.scores,
-              finalItemNotes: fusionDraft.notes,
-              finalizedAt,
+              status: final ? "final" : "draft",
+              legacyReview: final ? false : assessment.legacyReview,
+              verifiedScoring: true,
+              fusionEvidence: fusionDraft.evidence,
+              finalScores: { ...assessment.finalScores, ...Object.fromEntries([...coverage.ids].map((id) => [id, fusionDraft.scores[id]])) },
+              finalItemNotes: { ...assessment.finalItemNotes, ...Object.fromEntries([...coverage.ids].map((id) => [id, fusionDraft.notes[id]])) },
+              finalizedAt: final ? finalizedAt : undefined,
               updatedAt: finalizedAt,
             }
           : assessment,
@@ -1197,7 +1201,7 @@ function App() {
     }));
     setFusionDraft(null);
     setTab("score");
-    setNotice("Valutazione finale salvata. Le sottosomministrazioni restano disponibili.");
+    setNotice(final ? "Valutazione finale salvata." : "Bozza di fusione salvata.");
   };
 
   const openExportBackup = () => {
@@ -1310,10 +1314,10 @@ function App() {
         return [
           textCell(assessment.id),
           textCell(patient?.code ?? ""),
-          textCell(getInstrument(assessment.instrumentId).title),
+          textCell(getInstrument(assessment.instrumentId).title + " · IT 3.0"),
           textCell(assessment.date),
           textCell(assessment.interval),
-          textCell(assessment.status === "final" ? "Finale" : "Da finalizzare"),
+          textCell(isFinal(assessment, patient) ? "Finale" : assessment.legacyReview ? "Bozza · verificare gli zeri storici" : "Bozza"),
           numberCell(assessment.administrations.length),
           textCell(assessment.finalizedAt ?? ""),
           textCell(assessment.finalNotes),
@@ -1358,10 +1362,12 @@ function App() {
       );
       const entryInstrument = getInstrument(assessment.instrumentId);
       const items = flattenItems(entryInstrument);
+      const entryAge = ageAt(patient?.birthDate ?? "", assessment.date);
+      const entryContext = assessment.context ?? {};
       assessment.administrations.forEach((administration) => {
+        const applicable = applicability(entryInstrument, administration.scores, entryAge, entryContext);
         items.forEach(({ domain, item }) => {
           const value = administration.scores[item.id];
-          if (value === undefined && !administration.itemNotes[item.id]) return;
           scoreRows.push([
             textCell(assessment.id),
             textCell(patient?.code ?? ""),
@@ -1371,24 +1377,28 @@ function App() {
             textCell(domain.title),
             textCell(item.label),
             value === undefined ? textCell("") : numberCell(value),
-            textCell(scoreLabel(item, value)),
+            textCell(exportScoreLabel(item, value, applicable)),
             textCell(administration.itemNotes[item.id] ?? ""),
           ]);
         });
       });
+      if (!assessment.fusionEvidence && !Object.keys(assessment.finalScores).length) return;
+      const final = isFinal(assessment, patient);
+      const applicable = assessmentCoverage(assessment, patient);
+      const currentScores = fusionScores(assessment);
       items.forEach(({ domain, item }) => {
         const value = assessment.finalScores[item.id];
-        if (value === undefined && !assessment.finalItemNotes[item.id]) return;
         scoreRows.push([
           textCell(assessment.id),
           textCell(patient?.code ?? ""),
           textCell(assessment.interval),
-          textCell("Valutazione finale"),
-          textCell("Finale"),
+          textCell(final ? "Valutazione finale" : "Bozza di fusione"),
+          textCell(final ? "Finale" : "Bozza"),
           textCell(domain.title),
           textCell(item.label),
           value === undefined ? textCell("") : numberCell(value),
-          textCell(scoreLabel(item, value)),
+          textCell(value !== undefined && currentScores[item.id] === undefined
+            ? "Da rivalutare · fonte modificata" : exportScoreLabel(item, value, applicable)),
           textCell(assessment.finalItemNotes[item.id] ?? ""),
         ]);
       });
@@ -1440,6 +1450,7 @@ function App() {
   };
 
   const importData = async (event: ChangeEvent<HTMLInputElement>) => {
+    if (demo) return;
     const file = event.target.files?.[0];
     if (!file) return;
     try {
@@ -1546,19 +1557,20 @@ function App() {
   };
 
   const activeScores = scoringAdministration?.scores ?? {};
-  const activatedModuleIds = getActivatedModuleIds(instrument, activeScores);
-  const triggeredModuleIds = getTriggeredModuleIds(instrument, activeScores);
+  const applicableInstrument = { ...instrument, domains: completion.domains };
+  const activatedModuleIds = new Set(completion.domains.filter((domain) => domain.type === "module").map((domain) => domain.id));
+  const triggeredModuleIds = getTriggeredModuleIds(applicableInstrument, activeScores);
 
   const displayedDomains = (() => {
-    if (domainFilter !== "all" && domainFilter !== "all-core") {
-      return instrument.domains.filter((domain) => domain.id === domainFilter);
+    if (completion.domains.some((domain) => domain.id === domainFilter)) {
+      return completion.domains.filter((domain) => domain.id === domainFilter);
     }
 
-    return instrument.domains.filter(
+    return completion.domains.filter(
       (domain) =>
         domain.type === "core" ||
         domain.type === "transition" ||
-        (domainFilter === "all" && !triggeredModuleIds.has(domain.id)),
+        !triggeredModuleIds.has(domain.id),
     );
   })();
 
@@ -1578,9 +1590,10 @@ function App() {
         <div className="privacy-note">
           <LockKeyhole size={17} />
           <span>
-            L'anagrafica resta sul dispositivo ed è inclusa solo nei backup cifrati.
+            {demo ? "Demo con dati fittizi. Le modifiche durano fino alla chiusura o al ricaricamento." : "Archivio locale non cifrato. Il backup è cifrato; Excel contiene dati nominativi."}
           </span>
         </div>
+        {switchMode && <button className="secondary-button" onClick={switchMode}>{demo ? "Torna all’archivio locale" : "Apri demo di Nora"}</button>}
 
         <label className="search-field">
           <Search size={16} aria-hidden="true" />
@@ -1619,7 +1632,7 @@ function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="new-patient">
+          {!demo && <div className="new-patient">
             <p className="section-label">Nuova persona</p>
             <label>
               Nome
@@ -1687,9 +1700,9 @@ function App() {
             >
               <Plus size={16} /> Aggiungi persona
             </button>
-          </div>
+          </div>}
 
-          <div className="global-data-actions">
+          {!demo && <div className="global-data-actions">
             <button className="secondary-button" onClick={openExportBackup}>
               <FileJson size={16} /> Backup cifrato
             </button>
@@ -1701,9 +1714,9 @@ function App() {
               onClick={exportExcel}
               title="Il file Excel contiene dati in chiaro"
             >
-              <FileSpreadsheet size={16} /> Excel non cifrato
+              <FileSpreadsheet size={16} /> Excel nominativo
             </button>
-          </div>
+          </div>}
         </div>
       </aside>
 
@@ -1780,6 +1793,37 @@ function App() {
               addAdministration={addAdministration}
               startFusion={startFusion}
             />
+            <div className="applicability-controls">
+              <label>Caregiver
+                <select value={context.caregiver ?? ""} onChange={(event) => updateAssessment({
+                  context: { ...context, caregiver: (event.target.value || undefined) as Context["caregiver"] },
+                })}>
+                  <option value="">Da confermare</option>
+                  <option value="yes">Identificato</option>
+                  <option value="none">N/A · Nessun caregiver identificato</option>
+                </select>
+              </label>
+              <label>Collocamento
+                <select value={context.placement ?? ""} onChange={(event) => updateAssessment({
+                  context: { ...context, placement: (event.target.value || undefined) as Context["placement"] },
+                })}>
+                  <option value="">Da confermare</option>
+                  <option value="none">Nessun affido o comunità</option>
+                  <option value="residential">Comunità</option>
+                  <option value="foster">Affido</option>
+                </select>
+              </label>
+              {age !== undefined && <span>{age} anni alla data del T</span>}
+              {instrument.id === "cans-5-17" && age !== undefined && age >= 16 && age <= 21 && (
+                <label className="toggle-control"><input type="checkbox" checked={context.transitionConfirmed ?? false}
+                  onChange={(event) => updateAssessment({ context: { ...context, transitionConfirmed: event.target.checked } })} />
+                  Verificati con il referente clinico gli item di Transizione e il rinvio ad Aderenza al farmaco
+                </label>
+              )}
+            </div>
+            {selectedAssessment.legacyReview && <div className="formal-note"><Info size={17} />
+              <p>Verifica gli zeri storici e le fonti originali prima di finalizzare di nuovo questo T.</p>
+            </div>}
 
             <nav className="tabs" aria-label="Sezioni">
               <TabButton
@@ -1810,7 +1854,7 @@ function App() {
 
             {tab === "score" && (
               <ScoringView
-                instrument={instrument}
+                instrument={applicableInstrument}
                 assessment={selectedAssessment}
                 administration={scoringAdministration}
                 viewingFinal={viewingFinal}
@@ -1818,7 +1862,7 @@ function App() {
                 displayedDomains={displayedDomains}
                 activatedModuleIds={activatedModuleIds}
                 triggeredModuleIds={triggeredModuleIds}
-                domainFilter={domainFilter}
+                domainFilter={completion.domains.some((domain) => domain.id === domainFilter) || domainFilter === "all" ? domainFilter : "all-core"}
                 setDomainFilter={setDomainFilter}
                 setScore={setScore}
                 setItemNote={setItemNote}
@@ -1836,7 +1880,8 @@ function App() {
             {tab === "results" && (
               <ResultsView
                 instrument={instrument}
-                assessment={selectedAssessment}
+                assessment={{ ...selectedAssessment, finalScores: fusionScores(selectedAssessment) }}
+                definitive={isFinal(selectedAssessment, selectedPatient)}
                 finalCompletion={finalCompletion}
                 exportChartsPng={exportChartsPng}
                 startFusion={startFusion}
@@ -1849,12 +1894,14 @@ function App() {
                 selectedAssessment={selectedAssessment}
                 previousAssessment={previousAssessment}
                 instrument={instrument}
+                patient={selectedPatient}
               />
             )}
 
             {tab === "archive" && (
               <ArchiveView
                 patientAssessments={patientAssessments}
+                patient={selectedPatient}
                 selectedAssessment={selectedAssessment}
                 selectedAdministrationId={scoringAdministration.id}
                 selectAssessment={selectAssessment}
@@ -1888,7 +1935,9 @@ function App() {
         />
       </main>
 
-      {infoState && (
+      {infoState && (publicDemo || demo ? (
+        <ItemReferenceDialog item={infoState.item} close={() => setInfoState(null)} />
+      ) : (
         <ItemInfoDialog
           item={infoState.item}
           detail={infoState.detail}
@@ -1898,11 +1947,12 @@ function App() {
           resetGuidance={resetItemGuidance}
           close={() => setInfoState(null)}
         />
-      )}
+      ))}
       {fusionDraft && selectedAssessment && (
         <FusionDialog
           assessment={selectedAssessment}
           instrument={instrument}
+          age={age}
           draft={fusionDraft}
           setDraft={setFusionDraft}
           showOnlyDiscordant={showOnlyDiscordant}
@@ -2093,8 +2143,8 @@ function HelpDialog({ close }: { close: () => void }) {
                   rows={[
                     {
                       icon: <Settings2 size={18} />,
-                      title: "Zero predefinito",
-                      text: "Un item non inserito vale 0 nei calcoli, ma rimane indicato come predefinito per distinguerlo da una scelta esplicita.",
+                      title: "Non valutato",
+                      text: "Un campo vuoto resta non valutato. Seleziona 0 o No quando il criterio corrisponde.",
                     },
                     {
                       icon: <ChevronRight size={18} />,
@@ -2104,7 +2154,7 @@ function HelpDialog({ close }: { close: () => void }) {
                     {
                       icon: <Info size={18} />,
                       title: "Descrizioni e criteri",
-                      text: "Apri il pulsante informazioni di un item per leggere descrizione e criteri 0-3. Puoi correggere il testo con Modifica testo.",
+                      text: "Il pulsante informazioni rimanda ai manuali ufficiali TCOM Italia.",
                     },
                     {
                       icon: <MessageSquarePlus size={18} />,
@@ -2133,12 +2183,12 @@ function HelpDialog({ close }: { close: () => void }) {
                     {
                       icon: <AlertTriangle size={18} />,
                       title: "Discordanze",
-                      text: "Le differenze vengono evidenziate insieme alle note delle singole fonti. Anche un campo vuoto partecipa come 0 predefinito.",
+                      text: "Le differenze vengono evidenziate insieme alle note delle singole fonti. Il confronto usa solo risposte esplicite.",
                     },
                     {
                       icon: <Pencil size={18} />,
                       title: "Decisione finale",
-                      text: "Scegli manualmente il valore condiviso e aggiungi, se utile, una nota sulla decisione.",
+                      text: "Scegli il punteggio e motiva ogni discordanza. Salva come bozza se mancano risposte applicabili.",
                     },
                     {
                       icon: <RotateCcw size={18} />,
@@ -2159,7 +2209,7 @@ function HelpDialog({ close }: { close: () => void }) {
                 <HelpHeading
                   icon={<Radar size={22} />}
                   title="Leggere risultati e andamento"
-                  description="I risultati sono disponibili dopo il salvataggio della valutazione finale."
+                  description="Una fusione salvata permette di consultare i risultati provvisori e la copertura."
                 />
                 <HelpFeatureRows
                   rows={[
@@ -2176,7 +2226,7 @@ function HelpDialog({ close }: { close: () => void }) {
                     {
                       icon: <LineChart size={18} />,
                       title: "Confronto nel tempo",
-                      text: "La scheda Confronto mette in relazione il T corrente con la precedente valutazione finale dello stesso strumento.",
+                      text: "Il confronto usa le risposte presenti in entrambi i T della stessa edizione. Se manca una risposta, l’item è non confrontabile.",
                     },
                     {
                       icon: <Download size={18} />,
@@ -2209,7 +2259,7 @@ function HelpDialog({ close }: { close: () => void }) {
                     },
                     {
                       icon: <FileSpreadsheet size={18} />,
-                      title: "Excel non cifrato",
+                      title: "Excel nominativo non cifrato",
                       text: "L'esportazione Excel contiene dati leggibili. Conservala e trasferiscila solo in ambienti autorizzati.",
                     },
                     {
@@ -2385,9 +2435,9 @@ function AssessmentContextBar({
             value={administration.id}
             onChange={(event) => selectAdministration(event.target.value)}
           >
-            {assessment.status === "final" && (
+            {(assessment.status === "final" || assessment.fusionEvidence || Object.keys(assessment.finalScores).length > 0) && (
               <option value={finalAdministrationId}>
-                Valutazione finale - fusione
+                {assessment.status === "final" ? "Valutazione finale" : "Bozza di fusione"}
               </option>
             )}
             {assessment.administrations.map((entry) => (
@@ -2402,9 +2452,9 @@ function AssessmentContextBar({
         </button>
       </div>
       <div className="context-status">
-        <span className={`status-badge ${viewingFinal ? "completed" : assessment.status}`}>
+        <span className={`status-badge ${assessment.status}`}>
           {viewingFinal
-            ? "Vista finale"
+            ? administration.label
             : assessment.status === "final"
               ? "Fonte originale"
               : "Da finalizzare"}
@@ -2485,6 +2535,7 @@ function ScoringView({
       domain.items.forEach((item) => {
         if (
           !item.opensModule ||
+          (administration.scores[item.id] ?? 0) <= 0 ||
           !triggeredModuleIds.has(item.opensModule) ||
           assignedModules.has(item.opensModule)
         ) {
@@ -2499,7 +2550,7 @@ function ScoringView({
       });
     });
     return result;
-  }, [displayedDomains, instrument.domains, triggeredModuleIds]);
+  }, [displayedDomains, instrument.domains, triggeredModuleIds, administration.scores]);
 
   return (
     <section className="content-grid scoring-grid">
@@ -2548,10 +2599,10 @@ function ScoringView({
             )}
             <span>
               <strong>
-                {viewingFinal ? "Valutazione finale" : statusLabel(administration.status)}
+                {viewingFinal ? administration.label : statusLabel(administration.status)}
               </strong>
               {viewingFinal
-                ? " I punteggi derivano dalla fusione e sono consultabili per intero."
+                ? " I punteggi derivano dalla fusione delle fonti."
                 : administration.status === "suspended"
                 ? " Puoi riprenderla senza perdere punteggi o note."
                 : administration.status === "completed"
@@ -2873,9 +2924,7 @@ function ScoreRow({
               className={`matrix-score-button ${
                 value === entry
                   ? "is-selected"
-                  : value === undefined && entry === 0
-                    ? "is-default"
-                    : ""
+                  : ""
               } ${scoreClass(item, entry)}`}
               onClick={() => setScore(item.id, entry)}
               aria-label={`${item.label}: ${scoreLabel(item, entry)}`}
@@ -2921,6 +2970,23 @@ function ScoreRow({
           <span>{note.length}/600</span>
         </div>
       )}
+    </div>
+  );
+}
+
+function ItemReferenceDialog({ item, close }: { item: CansItem; close: () => void }) {
+  return (
+    <div className="modal-backdrop" onMouseDown={close}>
+      <section className="modal" role="dialog" aria-modal="true" aria-labelledby="item-reference" onMouseDown={(event) => event.stopPropagation()}>
+        <div className="modal-header">
+          <h2 id="item-reference">{item.label}</h2>
+          <button className="icon-button" onClick={close} aria-label="Chiudi"><X size={18} /></button>
+        </div>
+        <div className="reference-body">
+          <p>Consulta descrizione e criteri nel manuale italiano 3.0.</p>
+          <a href="https://www.tcomitalia.com/strumenti" target="_blank" rel="noreferrer">Manuali ufficiali TCOM Italia</a>
+        </div>
+      </section>
     </div>
   );
 }
@@ -3323,6 +3389,7 @@ function FusionDialog({
   setShowOnlyDiscordant,
   close,
   save,
+  age,
 }: {
   assessment: Assessment;
   instrument: CansInstrument;
@@ -3331,31 +3398,19 @@ function FusionDialog({
   showOnlyDiscordant: boolean;
   setShowOnlyDiscordant: (value: boolean) => void;
   close: () => void;
-  save: () => void;
+  save: (final: boolean) => void;
+  age?: number;
 }) {
-  const rows = flattenItems(instrument).map(({ domain, item }) => {
-    const sourceValues = assessment.administrations.map((administration) =>
-      effectiveScore(administration.scores[item.id]),
-    );
-    const unique = Array.from(new Set(sourceValues));
-    const hasAny = assessment.administrations.some(
-      (administration) => administration.scores[item.id] !== undefined,
-    );
-    return {
-      domain,
-      item,
-      discordant: hasAny && unique.length > 1,
-      hasAny,
-    };
-  });
+  const coverage = applicability(instrument, draft.scores, age, assessment.context ?? {});
+  const rows = flattenItems(instrument).filter(({ item }) => coverage.ids.has(item.id)).map(({ domain, item }) => ({
+    domain, item, ...sourceEvidence(assessment.administrations, item.id),
+  }));
   const discordantCount = rows.filter((row) => row.discordant).length;
-  const visibleRows = rows
-    .filter((row) => row.hasAny)
-    .filter((row) => !showOnlyDiscordant || row.discordant)
+  const visibleRows = rows.filter((row) => row.count > 0 && (!showOnlyDiscordant || row.discordant))
     .sort((left, right) => Number(right.discordant) - Number(left.discordant));
-  const unresolved = rows.filter(
-    (row) => row.hasAny && draft.scores[row.item.id] === undefined,
-  ).length;
+  const unresolved = rows.filter(({ item, discordant }) => discordant &&
+    (draft.scores[item.id] === undefined || !draft.notes[item.id]?.trim())).length;
+  const ready = canFinalize(coverage, assessment, draft);
 
   return (
     <div className="modal-backdrop" onMouseDown={close}>
@@ -3415,7 +3470,7 @@ function FusionDialog({
 
         <div className="fusion-table">
           {visibleRows.length ? (
-            visibleRows.map(({ domain, item, discordant }) => {
+            visibleRows.map(({ domain, item, discordant, count }) => {
               const values = item.kind === "binary" ? [0, 1] : [0, 1, 2, 3];
               return (
                 <article
@@ -3426,11 +3481,12 @@ function FusionDialog({
                     <span>{domain.shortTitle}</span>
                     <h3>{item.label}</h3>
                     {discordant && <em>Punteggi discordanti</em>}
+                    {count === 1 && <em>Una sola fonte valutata</em>}
                   </div>
                   <div className="source-evidence">
                     {assessment.administrations.map((administration) => {
                       const value = administration.scores[item.id];
-                      const displayedValue = effectiveScore(value);
+                      const displayedValue = value;
                       const note = administration.itemNotes[item.id];
                       return (
                         <div className="source-evidence-entry" key={administration.id}>
@@ -3441,9 +3497,8 @@ function FusionDialog({
                                 item,
                                 displayedValue,
                               )} ${value === undefined ? "is-default" : ""}`}
-                              title={value === undefined ? "0 predefinito" : undefined}
                             >
-                              {displayedValue}
+                              {value === undefined ? "Non valutato" : item.kind === "binary" ? binaryAnchors[value] : value}
                             </span>
                           </div>
                           <p>{note || "Nessuna nota per questo item."}</p>
@@ -3466,6 +3521,7 @@ function FusionDialog({
                               scores: { ...draft.scores, [item.id]: value },
                             })
                           }
+                          aria-pressed={draft.scores[item.id] === value}
                           title={scoreLabel(item, value)}
                         >
                           {item.kind === "binary" ? binaryAnchors[value] : value}
@@ -3483,7 +3539,8 @@ function FusionDialog({
                           },
                         })
                       }
-                      placeholder="Nota sulla decisione finale, facoltativa"
+                      aria-label={"Motivazione per " + item.label}
+                      placeholder={discordant ? "Motivazione obbligatoria" : "Nota sulla decisione"}
                     />
                   </div>
                 </article>
@@ -3503,13 +3560,14 @@ function FusionDialog({
 
         <div className="modal-footer fusion-footer">
           <p>
-            {unresolved
-              ? `Decidi ancora ${unresolved} item prima di salvare.`
-              : "Tutti gli item compilati nelle fonti hanno un punteggio finale."}
+            {coverage.completed}/{coverage.total} item applicabili valutati.
+            {unresolved > 0 && ` Decisioni da motivare: ${unresolved}.`}
+            {coverage.pending.length > 0 && ` Da confermare: ${coverage.pending.join(", ")}.`}
           </p>
           <div className="inline-actions">
             <button className="secondary-button" onClick={close}>Annulla</button>
-            <button className="primary-button" onClick={save} disabled={Boolean(unresolved)}>
+            <button className="secondary-button" onClick={() => save(false)}>Salva bozza</button>
+            <button className="primary-button" onClick={() => save(true)} disabled={!ready}>
               <Check size={16} /> Salva valutazione finale
             </button>
           </div>
@@ -3522,6 +3580,7 @@ function FusionDialog({
 function ResultsView({
   instrument,
   assessment,
+  definitive,
   finalCompletion,
   exportChartsPng,
   startFusion,
@@ -3529,12 +3588,13 @@ function ResultsView({
 }: {
   instrument: CansInstrument;
   assessment: Assessment;
+  definitive: boolean;
   finalCompletion: ReturnType<typeof getCompletion>;
   exportChartsPng: () => void;
   startFusion: () => void;
   setTab: (tab: Tab) => void;
 }) {
-  if (assessment.status !== "final") {
+  if (!definitive && finalCompletion.completed === 0) {
     return (
       <section className="empty-panel">
         <GitMerge size={34} />
@@ -3550,30 +3610,32 @@ function ResultsView({
     );
   }
 
+  instrument = { ...instrument, domains: finalCompletion.domains };
   const stats = getStats(instrument, assessment.finalScores).filter(
     (entry) => entry.domain.type === "core" || entry.domain.type === "transition",
   );
   const needBands = getNeedBands(instrument, assessment.finalScores);
-  const allItems = flattenItems(instrument);
+  const allItems = flattenItems(instrument).filter(({ item }) => assessment.finalScores[item.id] !== undefined);
   const actionableItems = allItems.filter(
     ({ item }) =>
       item.kind === "need" &&
-      effectiveScore(assessment.finalScores[item.id]) >= 2,
+      assessment.finalScores[item.id]! >= 2,
   );
   const urgentItems = actionableItems.filter(
-    ({ item }) => effectiveScore(assessment.finalScores[item.id]) === 3,
+    ({ item }) => assessment.finalScores[item.id]! === 3,
   );
   const usefulStrengths = allItems.filter(
     ({ item }) =>
       item.kind === "strength" &&
-      effectiveScore(assessment.finalScores[item.id]) <= 1,
+      assessment.finalScores[item.id]! <= 1,
   );
   const missingStrengths = allItems.filter(
     ({ item }) =>
       item.kind === "strength" &&
-      effectiveScore(assessment.finalScores[item.id]) >= 2,
+      assessment.finalScores[item.id]! >= 2,
   );
   const strengthPoints = getStrengthPoints(instrument, assessment.finalScores);
+  const counts = resultCounts(flattenItems(instrument), assessment.finalScores);
 
   return (
     <section className="content-grid results-grid">
@@ -3583,28 +3645,27 @@ function ResultsView({
             <p className="eyeline">
               {instrument.title} - {assessment.interval}
             </p>
-            <h2>Risultati finali e stella CANS</h2>
+            <h2>{definitive ? "Risultati finali e stella CANS" : "Risultati provvisori e stella CANS"}</h2>
             <p className="heading-support">
-              Calcolati dal punteggio finale condiviso; gli item non inseriti
-              assumono valore 0, mentre la copertura indica quanti sono stati
-              compilati esplicitamente.
+              Calcolati sulle sole risposte esplicite agli item applicabili.
             </p>
           </div>
           <div className="inline-actions">
-            <button className="secondary-button" onClick={exportChartsPng}>
+            {definitive && <button className="secondary-button" onClick={exportChartsPng}>
               <Download size={16} /> PNG grafici
-            </button>
+            </button>}
             <button className="secondary-button" onClick={() => setTab("compare")}>
               <LineChart size={16} /> Confronta nel tempo
             </button>
           </div>
         </div>
 
+        {!definitive && <div className="formal-note"><Info size={17} /><p>Risultati provvisori della fusione. Controlla copertura, fonti e applicabilità prima di finalizzare.</p></div>}
         <div className="summary-strip">
           <Metric
             icon={<AlertTriangle size={18} />}
             label="Bisogni azionabili"
-            value={actionableItems.length}
+            value={counts.actionable}
             tone="warning"
           />
           <Metric
@@ -3616,7 +3677,7 @@ function ResultsView({
           <Metric
             icon={<Sparkles size={18} />}
             label="Punti di forza utili"
-            value={usefulStrengths.length}
+            value={counts.useful}
             tone="success"
           />
           <Metric
@@ -3634,7 +3695,7 @@ function ResultsView({
             Benzoni et al.: ogni asse mostra la distribuzione percentuale 0/1/2/3
             del dominio; le bande sono cumulative e il rosso indica la massima
             priorità. La stella dei punti di forza inverte la scala: pieno significa
-            risorsa disponibile, vuoto risorsa mancante o critica.
+            risorsa disponibile, un punto al centro indica una risorsa da identificare.
           </p>
         </div>
 
@@ -3643,12 +3704,12 @@ function ResultsView({
             <CansNeedStarChart
               id="needs-star"
               bands={needBands}
-              title="Stella CANS formalizzata - bisogni"
+              title="Stella descrittiva - bisogni"
             />
             <StrengthsStarChart
               id="strengths-star"
               points={strengthPoints}
-              title="Stella CANS formalizzata - punti di forza"
+              title="Stella descrittiva - punti di forza"
             />
           </div>
           <StackedDomainChart
@@ -3661,7 +3722,7 @@ function ResultsView({
               <span>Dominio</span>
               <span>Compilati</span>
               <span>Azioni</span>
-              <span>Indice descrittivo</span>
+
             </div>
             {stats.map((entry) => (
               <div className="table-row" key={entry.domain.id}>
@@ -3674,7 +3735,7 @@ function ResultsView({
                     ? `${entry.usefulStrengths} PDF`
                     : `${entry.actionable} bisogni`}
                 </span>
-                <span>{Math.round(entry.index * 100)}%</span>
+
               </div>
             ))}
           </div>
@@ -3683,7 +3744,7 @@ function ResultsView({
 
       <aside className="side-panel list-panel">
         <div className="final-coverage">
-          <span>Copertura finale</span>
+          <span>{definitive ? "Copertura finale" : "Copertura della bozza"}</span>
           <strong>{finalCompletion.percentage}%</strong>
           <em>
             {finalCompletion.completed}/{finalCompletion.total} item
@@ -3715,127 +3776,47 @@ function ResultsView({
   );
 }
 
-function CompareView({
-  selectedAssessment,
-  previousAssessment,
-  instrument,
-}: {
+function CompareView({ selectedAssessment, previousAssessment, instrument, patient }: {
   selectedAssessment: Assessment;
   previousAssessment?: Assessment;
   instrument: CansInstrument;
+  patient: Patient;
 }) {
-  if (selectedAssessment.status !== "final") {
-    return (
-      <section className="empty-panel">
-        <LineChart size={32} />
-        <h2>Finalizza prima questo intervallo</h2>
-        <p>Il confronto temporale usa solo valutazioni finali condivise.</p>
-      </section>
-    );
+  if (!previousAssessment || !Object.values(selectedAssessment.finalScores).some((value) => value !== undefined) ||
+    previousAssessment.instrumentId !== selectedAssessment.instrumentId) {
+    return <section className="empty-panel"><LineChart size={32} /><h2>Confronto non disponibile</h2>
+      <p>Servono due fusioni salvate della stessa edizione.</p></section>;
   }
-  if (!previousAssessment) {
-    return (
-      <section className="empty-panel">
-        <LineChart size={32} />
-        <h2>Serve almeno un altro T finale</h2>
-        <p>
-          Finalizza un altro intervallo dello stesso strumento per confrontare
-          domini, bisogni e punti di forza nel tempo.
-        </p>
-      </section>
-    );
-  }
-
-  const currentStats = getStats(instrument, selectedAssessment.finalScores).filter(
-    (entry) => entry.domain.type === "core",
-  );
-  const previousStats = getStats(instrument, previousAssessment.finalScores).filter(
-    (entry) => entry.domain.type === "core",
-  );
-  const currentBands = getNeedBands(instrument, selectedAssessment.finalScores);
-  const previousBands = getNeedBands(instrument, previousAssessment.finalScores);
-
-  return (
-    <section className="content-grid results-grid">
-      <div className="main-panel">
-        <div className="panel-heading">
-          <div>
-            <p className="eyeline">
-              {previousAssessment.interval} → {selectedAssessment.interval}
-            </p>
-            <h2>Confronto tra valutazioni finali</h2>
-          </div>
-        </div>
-        <div className="comparison-star-grid">
-          <CansNeedStarChart
-            bands={previousBands}
-            title={`Bisogni ${previousAssessment.interval}`}
-          />
-          <CansNeedStarChart
-            bands={currentBands}
-            title={`Bisogni ${selectedAssessment.interval}`}
-          />
-          <StrengthsStarChart
-            points={getStrengthPoints(instrument, selectedAssessment.finalScores)}
-            previousPoints={getStrengthPoints(
-              instrument,
-              previousAssessment.finalScores,
-            )}
-            title={`Punti di forza ${previousAssessment.interval}/${selectedAssessment.interval}`}
-          />
-        </div>
-        <div className="trend-table">
-          <div className="table-head">
-            <span>Dominio</span>
-            <span>Prima</span>
-            <span>Ora</span>
-            <span>Delta</span>
-          </div>
-          {currentStats.map((entry) => {
-            const previous = previousStats.find(
-              (item) => item.domain.id === entry.domain.id,
-            );
-            const before = Math.round((previous?.index ?? 0) * 100);
-            const current = Math.round(entry.index * 100);
-            const delta = current - before;
-            return (
-              <div className="table-row" key={entry.domain.id}>
-                <strong>{entry.domain.shortTitle}</strong>
-                <span>{before}%</span>
-                <span>{current}%</span>
-                <span className={delta > 0 ? "delta-up" : delta < 0 ? "delta-down" : ""}>
-                  {delta > 0 ? (
-                    <ArrowUp size={14} />
-                  ) : delta < 0 ? (
-                    <ArrowDown size={14} />
-                  ) : null}
-                  {delta > 0 ? "+" : ""}
-                  {delta}%
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-      <aside className="side-panel">
-        <div className="comparison-note">
-          <h3>Lettura clinica</h3>
-          <p>
-            Il confronto mantiene separate le due stelle dei bisogni, così la
-            composizione delle bande 0/1/2/3 resta leggibile.
-          </p>
-          <p>
-            Nei punti di forza, l’area più estesa indica maggiori risorse
-            disponibili per il piano di intervento.
-          </p>
-        </div>
-      </aside>
-    </section>
-  );
+  const before = assessmentCoverage(previousAssessment, patient);
+  const after = assessmentCoverage(selectedAssessment, patient);
+  const beforeScores = fusionScores(previousAssessment);
+  const afterScores = fusionScores(selectedAssessment);
+  const rows = flattenItems(instrument).filter(({ item }) => before.ids.has(item.id) || after.ids.has(item.id));
+  return <section className="main-panel">
+    <div className="panel-heading"><h2>Confronto {previousAssessment.interval} → {selectedAssessment.interval}</h2></div>
+    {(!isFinal(previousAssessment, patient) || !isFinal(selectedAssessment, patient)) && (
+      <div className="formal-note"><Info size={17} /><p>Confronto provvisorio. Almeno una valutazione è ancora da verificare.</p></div>
+    )}
+    <div className="trend-table">
+      <div className="table-head"><span>Item</span><span>Prima</span><span>Ora</span><span>Variazione</span></div>
+      {rows.map(({ domain, item }) => {
+        const a = before.ids.has(item.id) ? beforeScores[item.id] : undefined;
+        const b = after.ids.has(item.id) ? afterScores[item.id] : undefined;
+        const display = (coverage: ReturnType<typeof applicability>, value: number | undefined) => !coverage.ids.has(item.id)
+          ? coverage.undetermined.has(item.id) ? "Da confermare" : "N/A" :
+          value === undefined ? "Non valutato" : item.kind === "binary" ? binaryAnchors[value] : value;
+        return <div className="table-row" key={item.id}>
+          <div><small>{domain.shortTitle}</small><br /><strong>{item.label}</strong></div>
+          <span>{display(before, a)}</span><span>{display(after, b)}</span><span>{compareScore(a, b)}</span>
+        </div>;
+      })}
+    </div>
+  </section>;
 }
 
 function ArchiveView({
   patientAssessments,
+  patient,
   selectedAssessment,
   selectedAdministrationId,
   selectAssessment,
@@ -3845,6 +3826,7 @@ function ArchiveView({
   startFusion,
 }: {
   patientAssessments: Assessment[];
+  patient: Patient;
   selectedAssessment: Assessment;
   selectedAdministrationId: string;
   selectAssessment: (id: string) => void;
@@ -3890,7 +3872,7 @@ function ArchiveView({
                   </em>
                 </span>
                 <span className={`status-badge ${assessment.status}`}>
-                  {assessment.status === "final" ? "Finale" : "Aperto"}
+                  {isFinal(assessment, patient) ? "Finale" : "Bozza"}
                 </span>
                 <span>
                   {completedSources}/{assessment.administrations.length} fonti complete
@@ -3906,15 +3888,14 @@ function ArchiveView({
               <p>{selectedAssessment.administrations.length} sottosomministrazioni</p>
             </div>
             <span className={`status-badge ${selectedAssessment.status}`}>
-              {selectedAssessment.status === "final"
+              {isFinal(selectedAssessment, patient)
                 ? "Valutazione finale salvata"
                 : "Da finalizzare"}
             </span>
           </div>
           {selectedAssessment.administrations.map((administration) => {
-            const scored = Object.values(administration.scores).filter(
-              (value) => value !== undefined,
-            ).length;
+            const scored = applicability(getInstrument(selectedAssessment.instrumentId), administration.scores,
+              ageAt(patient.birthDate, selectedAssessment.date), selectedAssessment.context ?? {}).completed;
             const notes = Object.values(administration.itemNotes).filter(Boolean).length;
             return (
               <article
@@ -3998,7 +3979,7 @@ function CansNeedStarChart({
 
   return (
     <figure className="star-card formal-star">
-      <figcaption>{title}</figcaption>
+      <figcaption>{title}{bands.some((entry) => !entry.answered) && " · Profili incompleti: vedi distribuzione"}</figcaption>
       <svg id={id} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={title}>
         <ChartBackground
           count={bands.length}
@@ -4007,7 +3988,7 @@ function CansNeedStarChart({
           labels={bands.map((entry) => entry.domain.shortTitle)}
           ticks={[0, 20, 40, 60, 80, 100]}
         />
-        {bandPolygons.map((band) => (
+        {bands.every((entry) => entry.answered > 0) && bandPolygons.map((band) => (
           <polygon
             key={band.score}
             points={band.points}
@@ -4065,13 +4046,13 @@ function StrengthsStarChart({
   const axes = points.length || 1;
   const current = points
     .map((entry, index) =>
-      polarPoint(center, radius * (entry.value / 3), index, axes),
+      polarPoint(center, radius * (entry.value! / 3), index, axes),
     )
     .map(formatPoint)
     .join(" ");
   const previous = previousPoints
     ?.map((entry, index) =>
-      polarPoint(center, radius * (entry.value / 3), index, axes),
+      polarPoint(center, radius * (entry.value! / 3), index, axes),
     )
     .map(formatPoint)
     .join(" ");
@@ -4088,10 +4069,11 @@ function StrengthsStarChart({
           ticks={[0, 1, 2, 3]}
           strength
         />
-        {previous && <polygon points={previous} className="star-previous" />}
-        <polygon points={current} className="strength-fill" />
+        {previous && previousPoints?.every((entry) => entry.value !== undefined) && <polygon points={previous} className="star-previous" />}
+        {points.every((entry) => entry.value !== undefined) && <polygon points={current} className="strength-fill" />}
         {points.map((entry, index) => {
-          const point = polarPoint(center, radius * (entry.value / 3), index, axes);
+          if (entry.value === undefined) return null;
+          const point = polarPoint(center, radius * (entry.value! / 3), index, axes);
           return (
             <circle
               key={entry.item.id}
@@ -4106,7 +4088,7 @@ function StrengthsStarChart({
           Pieno = punto di forza positivo e utilizzabile
         </text>
         <text x="16" y="42" className="chart-note">
-          Vuoto = punto di forza mancante o critico
+          Valutati: {points.filter((entry) => entry.value !== undefined).length}/{points.length}
         </text>
       </svg>
     </figure>
@@ -4270,13 +4252,13 @@ function ResultList({
             <span
               className={`score-chip ${scoreClass(
                 item,
-                effectiveScore(scores[item.id]),
+                scores[item.id],
               )} ${scores[item.id] === undefined ? "is-default" : ""}`}
               title={
-                scores[item.id] === undefined ? "0 predefinito" : undefined
+                scores[item.id] === undefined ? "Non valutato" : undefined
               }
             >
-              {effectiveScore(scores[item.id])}
+              {scores[item.id]}
             </span>
             <span>
               <strong>{item.label}</strong>
