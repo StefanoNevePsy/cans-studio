@@ -3,6 +3,8 @@
 Applicazione React per la compilazione collaborativa, lo scoring e il confronto
 nel tempo degli strumenti CANS 0-5 e CANS 5-17+.
 
+Per riprendere lo sviluppo: [handoff](HANDOFF.md) e [mappa del codice](CODE_MAP.md).
+
 ## Funzioni principali
 
 - gestione di più persone e intervalli temporali;
