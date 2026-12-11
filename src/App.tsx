@@ -785,7 +785,7 @@ const mergeById = <T extends { id: string }>(
 
 const publicDemo = import.meta.env.MODE === "demo";
 
-function demoState(): StoredState {
+export function demoState(): StoredState {
   const state = emptyState();
   const patient = { id: "demo-nora", code: "DEMO-NORA", firstName: "Nora", lastName: "Esempio", birthDate: "2017-06-15", createdAt: "2026-12-09" };
   const assessment = createAssessment(patient.id, "cans-5-17", 0);
@@ -796,35 +796,329 @@ function demoState(): StoredState {
   const example = { id: "demo-luca", code: "DEMO-LUCA", firstName: "Luca", lastName: "Esempio", birthDate: "2014-04-23", createdAt: "2026-09-10" };
   const instrument = getInstrument("cans-5-17");
   const exampleContext: Context = { caregiver: "yes", placement: "none" };
-  const strengths = {
+  const baseStrengths: Record<string, number> = {
     "517-str-family": 0, "517-str-interpersonal": 1, "517-str-optimism": 2,
     "517-str-school": 2, "517-str-attitudes": 1, "517-str-talents": 0,
     "517-str-spiritual": 3, "517-str-community": 3, "517-str-relationship": 1,
     "517-str-involvement": 1, "517-str-natural": 2, "517-str-curiosity": 1,
     "517-str-perseverance": 2, "517-str-resilience": 2, "517-str-expression": 1,
   };
-  const examples = [
-    { date: "2026-09-10", scores: { "517-life-sleep": 2, "517-life-social": 2, "517-school-attendance": 3,
-      "517-school-peers": 2, "517-emo-anxiety": 2, "517-emo-impulsivity": 1 } },
-    { date: "2026-12-09", scores: { "517-life-sleep": 1, "517-life-social": 1, "517-school-attendance": 2,
-      "517-school-peers": 1, "517-emo-anxiety": 2, "517-emo-impulsivity": 1,
-      "517-str-school": 1, "517-str-perseverance": 1 } },
-  ].map(({ date, scores }, index): Assessment => {
+  const schoolObservableIds = new Set([
+    "517-life-social", "517-life-bullied", "517-life-recreation", "517-life-daily",
+    "517-school-behavior", "517-school-attendance", "517-school-performance",
+    "517-school-learning", "517-school-teachers", "517-school-peers",
+    "517-emo-impulsivity", "517-emo-anxiety", "517-emo-opposition", "517-emo-somatization",
+    "517-str-school", "517-str-interpersonal", "517-str-attitudes", "517-str-talents",
+    "517-str-curiosity", "517-str-perseverance", "517-str-resilience",
+    "517-danger-bullying",
+  ]);
+  const familyOmittedIds = new Set(["517-school-learning", "517-school-teachers"]);
+
+  type DemoTimepointSpec = {
+    date: string;
+    familyDate: string;
+    schoolDate: string;
+    clinicDate: string;
+    finalOverrides: Record<string, number>;
+    familyOverrides: Record<string, number>;
+    schoolOverrides: Record<string, number>;
+    clinicOverrides: Record<string, number>;
+    familyNotes: string;
+    schoolNotes: string;
+    clinicNotes: string;
+    finalNotes: string;
+    familyItemNotes: Record<string, string>;
+    schoolItemNotes: Record<string, string>;
+    clinicItemNotes: Record<string, string>;
+    finalItemNotes: Record<string, string>;
+  };
+
+  const specs: DemoTimepointSpec[] = [
+    {
+      date: "2026-09-10",
+      familyDate: "2026-09-07",
+      schoolDate: "2026-09-08",
+      clinicDate: "2026-09-09",
+      finalOverrides: {
+        "517-life-sleep": 2,
+        "517-life-social": 2,
+        "517-school-attendance": 3,
+        "517-school-performance": 1,
+        "517-school-peers": 2,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 1,
+        "517-emo-somatization": 1,
+        "517-care-stress": 2,
+      },
+      familyOverrides: {
+        "517-life-sleep": 2,
+        "517-life-social": 2,
+        "517-school-attendance": 3,
+        "517-school-performance": 1,
+        "517-school-peers": 2,
+        "517-emo-anxiety": 3,
+        "517-emo-impulsivity": 1,
+        "517-emo-somatization": 1,
+        "517-care-stress": 2,
+      },
+      schoolOverrides: {
+        "517-life-social": 1,
+        "517-school-attendance": 3,
+        "517-school-performance": 2,
+        "517-school-peers": 1,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 2,
+        "517-emo-somatization": 1,
+        "517-str-school": 1,
+      },
+      clinicOverrides: {
+        "517-life-sleep": 1,
+        "517-life-social": 2,
+        "517-school-attendance": 2,
+        "517-school-performance": 1,
+        "517-school-peers": 2,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 1,
+        "517-emo-somatization": 1,
+        "517-care-stress": 1,
+        "517-str-perseverance": 1,
+      },
+      familyNotes: "La madre descrive fatica marcata al mattino e ritiro sociale pomeridiano; buona disponibilità familiare al percorso.",
+      schoolNotes: "La coordinatrice segnala assenze ripetute e calo nelle verifiche, ma disponibilità del consiglio di classe a un patto di rientro.",
+      clinicNotes: "Colloquio individuale con Luca: ansia legata al rientro in classe e alla prestazione; forte interesse per chitarra e disegno.",
+      finalNotes: "Fusione T0 d'équipe (3 fonti): confermata priorità intensiva su frequenza scolastica (3) e interventi mirati su ansia, sonno, ritiro tra pari e carico familiare, valorizzando talenti musicali e coesione familiare.",
+      familyItemNotes: {
+        "517-school-attendance": "Rifiuto scolastico marcato al mattino: nell'ultimo mese è entrato solo 4 giorni.",
+        "517-life-sleep": "Addormentamento dopo mezzanotte e risvegli frequenti prima dei giorni di scuola.",
+        "517-life-social": "Nel pomeriggio tende a restare in camera e declina gli inviti dei compagni.",
+        "517-school-performance": "A casa svolge i compiti se affiancato, con qualche lacuna nelle materie scientifiche.",
+        "517-school-peers": "Riferisce di sentirsi escluso dal gruppo classe dopo la pausa estiva.",
+        "517-emo-anxiety": "Crisi di ansia anticipatoria la domenica sera e prima di uscire di casa.",
+        "517-emo-impulsivity": "Talvolta risponde bruscamente quando viene sollecitato sui compiti.",
+        "517-emo-somatization": "Lamenta mal di pancia mattutino prima dell'ingresso a scuola.",
+        "517-care-stress": "Forte affaticamento materno nella gestione dei rifiuti mattutini e dei permessi lavorativi.",
+        "517-str-family": "Nucleo familiare coeso e collaborativo con i servizi.",
+        "517-str-school": "Al momento la scuola è percepita come fonte di pressione più che di sostegno.",
+        "517-str-talents": "Suona la chitarra e disegna con continuità ogni giorno.",
+        "517-str-perseverance": "Tende ad abbandonare gli esercizi appena incontra una difficoltà.",
+      },
+      schoolItemNotes: {
+        "517-school-attendance": "Frequenza saltuaria con assenze prolungate soprattutto nelle prime ore.",
+        "517-life-social": "All'intervallo resta spesso in disparte, ma accetta piccoli lavori di gruppo se guidato.",
+        "517-school-performance": "Verifiche incomplete per via delle assenze; competenze di base comunque adeguate.",
+        "517-school-peers": "Nessun conflitto aperto in aula, ma scarsa iniziativa spontanea con i pari.",
+        "517-emo-anxiety": "Tensione visibile all'ingresso e richieste frequenti di uscire dall'aula.",
+        "517-emo-impulsivity": "In classe interrompe o si alza dal banco quando è frustrato da un esercizio.",
+        "517-emo-somatization": "Riferisce cefalea lieve nelle prime ore di lezione.",
+        "517-str-school": "Il consiglio di classe è disponibile ad attivare un percorso personalizzato.",
+        "517-str-talents": "Ottima partecipazione e creatività nei laboratori grafico-artistici.",
+        "517-str-perseverance": "Desiste rapidamente nei compiti complessi se non rassicurato dal docente.",
+      },
+      clinicItemNotes: {
+        "517-school-attendance": "Luca dichiara di voler tornare a scuola, ma si blocca all'ingresso per timore delle interrogazioni.",
+        "517-life-sleep": "Minimizza la stanchezza diurna, pur confermando uso serale dello smartphone.",
+        "517-life-social": "Descrive forte imbarazzo nei contesti informali con i coetanei.",
+        "517-school-performance": "Non emergono difficoltà cognitive; calo secondario alla discontinuità di frequenza.",
+        "517-school-peers": "Teme il giudizio dei compagni al rientro dopo le assenze.",
+        "517-emo-anxiety": "Ansia moderata legata alla prestazione scolastica, assente nei contesti extrascolastici.",
+        "517-emo-impulsivity": "Episodi lievi e reattivi a momenti di sovraccarico emotivo.",
+        "517-emo-somatization": "Somatizzazioni lievi coerenti con l'attivazione ansiosa mattutina.",
+        "517-care-stress": "Buone capacità genitoriali di base, ma carico emotivo elevato nelle ultime settimane.",
+        "517-str-family": "La relazione con i genitori rappresenta il principale fattore protettivo.",
+        "517-str-school": "Riconosce l'interesse della coordinatrice ma non percepisce ancora l'aula come luogo sicuro.",
+        "517-str-talents": "La musica è il principale canale di regolazione emotiva e autostima.",
+        "517-str-perseverance": "Mostra buona tenuta attentiva e continuità quando lavora alla chitarra.",
+      },
+      finalItemNotes: {
+        "517-school-attendance": "Confermato 3 (massima priorità): il dato oggettivo di assenze riportato da famiglia e scuola prevale sulla valutazione più ottimistica emersa in colloquio; attivare piano di rientro graduale.",
+        "517-life-sleep": "Assegnato 2: l'osservazione domestica della madre descrive un impatto diretto sulla routine mattutina e sulla frequenza.",
+        "517-life-social": "Assegnato 2: il ritiro pomeridiano e il disagio riferito da Luca richiedono supporto strutturato all'inclusione.",
+        "517-school-performance": "Assegnato 1: le lacune scolastiche risultano secondarie alle assenze e non a un deficit di apprendimento; monitoraggio con tutoraggio.",
+        "517-school-peers": "Assegnato 2: pur senza conflitti aperti in aula, l'evitamento relazionale ostacola il rientro nel gruppo classe.",
+        "517-emo-anxiety": "Assegnato 2: ansia situazionale significativa legata al contesto scolastico, non generalizzata a tutti i contesti di vita.",
+        "517-emo-impulsivity": "Assegnato 1: reattività lieve in fase di monitoraggio, secondaria a momenti di sovraccarico scolastico.",
+        "517-emo-somatization": "Punteggio concorde (1): monitoraggio coordinato dei segnali somatici mattutini.",
+        "517-care-stress": "Assegnato 2: necessario alleggerire il carico materno con coordinamento settimanale scuola-servizio.",
+        "517-str-family": "Risorsa centrale (0) utilizzabile fin da subito nel progetto terapeutico-educativo.",
+        "517-str-school": "Assegnato 2 (da costruire): la disponibilità dei docenti è una leva preziosa ma non ancora percepita come risorsa attiva da Luca.",
+        "517-str-talents": "Talento consolidato (0) da integrare come ponte relazionale nel piano di intervento.",
+        "517-str-perseverance": "Assegnato 2: perseveranza discontinua sui compiti scolastici; potenziare trasferendo strategie dai contesti musicali.",
+      },
+    },
+    {
+      date: "2026-12-09",
+      familyDate: "2026-12-04",
+      schoolDate: "2026-12-07",
+      clinicDate: "2026-12-08",
+      finalOverrides: {
+        "517-life-sleep": 1,
+        "517-life-social": 1,
+        "517-school-attendance": 2,
+        "517-school-performance": 1,
+        "517-school-peers": 1,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 1,
+        "517-care-stress": 1,
+        "517-str-school": 1,
+        "517-str-natural": 1,
+        "517-str-perseverance": 1,
+      },
+      familyOverrides: {
+        "517-life-sleep": 1,
+        "517-life-social": 1,
+        "517-school-attendance": 2,
+        "517-school-performance": 1,
+        "517-school-peers": 1,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 1,
+        "517-care-stress": 1,
+        "517-str-school": 1,
+        "517-str-natural": 1,
+        "517-str-perseverance": 1,
+      },
+      schoolOverrides: {
+        "517-life-social": 1,
+        "517-school-attendance": 1,
+        "517-school-performance": 1,
+        "517-school-peers": 1,
+        "517-emo-anxiety": 1,
+        "517-emo-impulsivity": 1,
+        "517-str-school": 1,
+        "517-str-perseverance": 2,
+      },
+      clinicOverrides: {
+        "517-life-sleep": 1,
+        "517-life-social": 1,
+        "517-school-attendance": 2,
+        "517-school-performance": 1,
+        "517-school-peers": 1,
+        "517-emo-anxiety": 2,
+        "517-emo-impulsivity": 1,
+        "517-care-stress": 2,
+        "517-str-school": 2,
+        "517-str-natural": 1,
+        "517-str-perseverance": 1,
+      },
+      familyNotes: "Routine domestica più serena: Luca frequenta con accordo graduale e ha ripreso a uscire con due coetanei del corso di musica.",
+      schoolNotes: "Netto miglioramento della frequenza nelle ore concordate e buona collaborazione con la referente scolastica.",
+      clinicNotes: "Luca appare più sicuro e coinvolto nel gruppo musicale; resta ansia anticipatoria prima delle verifiche scritte.",
+      finalNotes: "Fusione T1 a 3 mesi: riduzione significativa dei bisogni in contesto, scuola, pari e stress familiare; scuola, reti naturali e perseveranza diventano risorse utilizzabili (1). Permane azione mirata su frequenza piena (2) e ansia (2).",
+      familyItemNotes: {
+        "517-school-attendance": "Frequenta 4 giorni su 5 con ingresso alla seconda ora; resta maggiore fatica al lunedì.",
+        "517-life-sleep": "Addormentamento regolarizzato entro le 22:30 nei giorni feriali.",
+        "517-life-social": "Esce volentieri il sabato pomeriggio con due amici del laboratorio di musica.",
+        "517-emo-anxiety": "Ansia serale ridotta rispetto a settembre, presente solo prima delle verifiche.",
+        "517-care-stress": "La madre si sente più sollevata grazie alla stabilizzazione delle routine mattutine.",
+        "517-str-school": "Riconosce la disponibilità della coordinatrice e dell'insegnante referente.",
+        "517-str-natural": "Inserito con continuità nel laboratorio musicale del quartiere.",
+        "517-str-perseverance": "Porta a termine i compiti assegnati con maggiore autonomia.",
+      },
+      schoolItemNotes: {
+        "517-school-attendance": "Presente con regolarità nelle ore concordate dal patto di rientro.",
+        "517-life-social": "Interazioni più spontanee con i compagni durante l'intervallo.",
+        "517-emo-anxiety": "Molto più disteso in aula; non chiede più di uscire durante le lezioni.",
+        "517-str-school": "Ottima alleanza con il team docenti e partecipazione al laboratorio pomeridiano.",
+        "517-str-perseverance": "Nelle verifiche scritte lunghe necessita ancora di incoraggiamento intermedio.",
+      },
+      clinicItemNotes: {
+        "517-school-attendance": "Rispetta il patto di rientro graduale, ma necessita di accompagnamento per passare all'orario pieno.",
+        "517-life-sleep": "Igiene del sonno più stabile e minor ricorso serale allo smartphone.",
+        "517-life-social": "Maggiore apertura sociale nei contesti aggregativi strutturati.",
+        "517-emo-anxiety": "Gestisce meglio l'attivazione ansiosa con le strategie apprese, pur restando un focus clinico.",
+        "517-care-stress": "Permane lieve preoccupazione materna rispetto al recupero completo del secondo quadrimestre.",
+        "517-str-school": "Mostra fiducia verso la referente, ma fatica ancora nei cambi d'ora più caotici.",
+        "517-str-natural": "La rete informale dei coetanei del gruppo musicale funge da ponte relazionale.",
+        "517-str-perseverance": "Usa bene le pause strutturate per completare gli impegni senza bloccarsi.",
+      },
+      finalItemNotes: {
+        "517-school-attendance": "Aggiornato a 2: progresso netto rispetto a T0 (3→2), ma il passaggio all'orario scolastico completo richiede ancora supporto attivo.",
+        "517-life-sleep": "Miglioramento concorde (1): da 2 a 1 con regolarizzazione dell'orario serale.",
+        "517-life-social": "Miglioramento concorde (1): consolidare i contesti aggregativi extrascolastici.",
+        "517-emo-anxiety": "Mantenuto 2: buona riduzione in aula, ma persistono quote d'ansia anticipatoria da trattare nel prossimo trimestre.",
+        "517-care-stress": "Aggiornato a 1: carico familiare significativamente ridotto rispetto a T0; mantenere monitoraggio leggero.",
+        "517-str-school": "Aggiornato a 1 (risorsa utilizzabile): il patto educativo con la scuola è ora attivo ed efficace nel sostenere il rientro.",
+        "517-str-natural": "Nuova risorsa utilizzabile (1): sostenere la continuità nel gruppo musicale.",
+        "517-str-perseverance": "Aggiornato a 1: buon consolidamento della tenuta sul compito; mantenere rinforzo positivo nelle prove lunghe.",
+      },
+    },
+  ];
+
+  const examples = specs.map((spec, index): Assessment => {
     const timepoint = createAssessment(example.id, instrument.id, index);
-    const values: Assessment["finalScores"] = { ...strengths, ...scores };
-    const applicable = applicability(instrument, values, ageAt(example.birthDate, date), exampleContext);
-    const finalScores = Object.fromEntries([...applicable.ids].map((id) => [id, values[id] ?? 0]));
-    const source: Administration = {
-      ...timepoint.administrations[0], label: "Colloquio di équipe", date, status: "completed",
-      scores: finalScores, updatedAt: date,
-      itemNotes: { "517-school-attendance": index === 0
-        ? "Nella vignetta, Luca frequenta solo saltuariamente."
-        : "Nella vignetta, Luca ha ripreso a frequentare con un accordo graduale." },
+    const finalValues: Assessment["finalScores"] = { ...baseStrengths, ...spec.finalOverrides };
+    const applicable = applicability(instrument, finalValues, ageAt(example.birthDate, spec.date), exampleContext);
+    const finalScores = Object.fromEntries([...applicable.ids].map((id) => [id, finalValues[id] ?? 0]));
+
+    const familyScores = Object.fromEntries(
+      [...applicable.ids]
+        .filter((id) => !familyOmittedIds.has(id))
+        .map((id) => [id, spec.familyOverrides[id] ?? baseStrengths[id] ?? 0]),
+    );
+    const schoolScores = Object.fromEntries(
+      [...applicable.ids]
+        .filter((id) => schoolObservableIds.has(id))
+        .map((id) => [id, spec.schoolOverrides[id] ?? baseStrengths[id] ?? 0]),
+    );
+    const clinicScores = Object.fromEntries(
+      [...applicable.ids].map((id) => [id, spec.clinicOverrides[id] ?? baseStrengths[id] ?? 0]),
+    );
+
+    const familySource: Administration = {
+      ...timepoint.administrations[0],
+      id: `demo-luca-t${index}-family`,
+      label: "Famiglia (madre)",
+      respondentRole: "Madre",
+      clinician: "Dr.ssa Elena Rossi",
+      date: spec.familyDate,
+      status: "completed",
+      scores: familyScores,
+      itemNotes: spec.familyItemNotes,
+      notes: spec.familyNotes,
+      updatedAt: spec.familyDate,
     };
+    const schoolSource: Administration = {
+      ...createAdministration(2),
+      id: `demo-luca-t${index}-school`,
+      label: "Scuola (coordinatrice)",
+      respondentRole: "Insegnante coordinatrice",
+      clinician: "Dr.ssa Elena Rossi",
+      date: spec.schoolDate,
+      status: "completed",
+      scores: schoolScores,
+      itemNotes: spec.schoolItemNotes,
+      notes: spec.schoolNotes,
+      updatedAt: spec.schoolDate,
+    };
+    const clinicSource: Administration = {
+      ...createAdministration(3),
+      id: `demo-luca-t${index}-clinic`,
+      label: "Colloquio clinico (Luca)",
+      respondentRole: "Ragazzo / valutazione clinica",
+      clinician: "Dr. Marco Bianchi",
+      date: spec.clinicDate,
+      status: "completed",
+      scores: clinicScores,
+      itemNotes: spec.clinicItemNotes,
+      notes: spec.clinicNotes,
+      updatedAt: spec.clinicDate,
+    };
+    const administrations = [familySource, schoolSource, clinicSource];
+
     return {
-      ...timepoint, date, context: exampleContext, administrations: [source], finalScores,
-      status: "final", verifiedScoring: true, finalizedAt: date, updatedAt: date,
-      fusionEvidence: Object.fromEntries([...applicable.ids].map((id) => [id, sourceEvidence([source], id).fingerprint])),
+      ...timepoint,
+      date: spec.date,
+      context: exampleContext,
+      administrations,
+      finalScores,
+      finalItemNotes: spec.finalItemNotes,
+      finalNotes: spec.finalNotes,
+      status: "final",
+      verifiedScoring: true,
+      finalizedAt: spec.date,
+      updatedAt: spec.date,
+      fusionEvidence: Object.fromEntries(
+        [...applicable.ids].map((id) => [id, sourceEvidence(administrations, id).fingerprint]),
+      ),
     };
   });
   return { ...state, patients: [patient, example], assessments: [assessment, ...examples], selectedPatientId: patient.id,
@@ -4011,16 +4305,19 @@ function CansNeedStarChart({
   bands: NeedBand[];
   title: string;
 }) {
-  const size = 480;
-  const center = size / 2;
-  const radius = 150;
+  const width = 540;
+  const height = 500;
+  const cx = 270;
+  const cy = 278;
+  const radius = 146;
   const axes = bands.length || 1;
   const bandPolygons = [3, 2, 1, 0].map((score) => ({
     score,
     points: bands
       .map((entry, index) =>
-        polarPoint(
-          center,
+        polarPointAt(
+          cx,
+          cy,
           radius * entry.cumulative[score as 0 | 1 | 2 | 3],
           index,
           axes,
@@ -4033,13 +4330,16 @@ function CansNeedStarChart({
   return (
     <figure className="star-card formal-star">
       <figcaption>{title}{bands.some((entry) => !entry.answered) && " · Profili incompleti: vedi distribuzione"}</figcaption>
-      <svg id={id} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={title}>
+      <svg id={id} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
         <ChartBackground
           count={bands.length}
-          center={center}
+          cx={cx}
+          cy={cy}
           radius={radius}
           labels={bands.map((entry) => entry.domain.shortTitle)}
+          sublabels={bands.map((entry) => `${entry.answered}/${entry.total}`)}
           ticks={[0, 20, 40, 60, 80, 100]}
+          labelOffset={22}
         />
         {bands.every((entry) => entry.answered > 0) && bandPolygons.map((band) => (
           <polygon
@@ -4055,7 +4355,7 @@ function CansNeedStarChart({
             ["1", "monitoraggio"],
             ["0", "nessuna azione"],
           ].map(([score, label], index) => (
-            <g key={score} transform={`translate(16 ${18 + index * 18})`}>
+            <g key={score} transform={`translate(14 ${14 + index * 17})`}>
               <rect width="10" height="10" className={`legend-fill score-${score}`} />
               <text x="16" y="9">
                 {score} - {label}
@@ -4063,20 +4363,6 @@ function CansNeedStarChart({
             </g>
           ))}
         </g>
-        {bands.map((entry, index) => {
-          const point = polarPoint(center, radius + 58, index, axes);
-          return (
-            <text
-              key={`coverage-${entry.domain.id}`}
-              x={point.x}
-              y={point.y + 13}
-              textAnchor="middle"
-              className="coverage-label"
-            >
-              {entry.answered}/{entry.total}
-            </text>
-          );
-        })}
       </svg>
     </figure>
   );
@@ -4093,19 +4379,21 @@ function StrengthsStarChart({
   previousPoints?: StrengthPoint[];
   title: string;
 }) {
-  const size = 480;
-  const center = size / 2;
-  const radius = 148;
+  const width = 640;
+  const height = 560;
+  const cx = 320;
+  const cy = 304;
+  const radius = 140;
   const axes = points.length || 1;
   const current = points
     .map((entry, index) =>
-      polarPoint(center, radius * (entry.value! / 3), index, axes),
+      polarPointAt(cx, cy, radius * (entry.value! / 3), index, axes),
     )
     .map(formatPoint)
     .join(" ");
   const previous = previousPoints
     ?.map((entry, index) =>
-      polarPoint(center, radius * (entry.value! / 3), index, axes),
+      polarPointAt(cx, cy, radius * (entry.value! / 3), index, axes),
     )
     .map(formatPoint)
     .join(" ");
@@ -4113,20 +4401,23 @@ function StrengthsStarChart({
   return (
     <figure className="star-card formal-star">
       <figcaption>{title}</figcaption>
-      <svg id={id} viewBox={`0 0 ${size} ${size}`} role="img" aria-label={title}>
+      <svg id={id} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
         <ChartBackground
           count={points.length}
-          center={center}
+          cx={cx}
+          cy={cy}
           radius={radius}
-          labels={points.map((entry) => shortenLabel(entry.item.label))}
+          labels={points.map((entry) => entry.item.label)}
           ticks={[0, 1, 2, 3]}
           strength
+          labelOffset={16}
+          maxChars={20}
         />
         {previous && previousPoints?.every((entry) => entry.value !== undefined) && <polygon points={previous} className="star-previous" />}
         {points.every((entry) => entry.value !== undefined) && <polygon points={current} className="strength-fill" />}
         {points.map((entry, index) => {
           if (entry.value === undefined) return null;
-          const point = polarPoint(center, radius * (entry.value! / 3), index, axes);
+          const point = polarPointAt(cx, cy, radius * (entry.value! / 3), index, axes);
           return (
             <circle
               key={entry.item.id}
@@ -4137,10 +4428,10 @@ function StrengthsStarChart({
             />
           );
         })}
-        <text x="16" y="24" className="chart-note">
+        <text x="16" y="22" className="chart-note">
           Pieno = punto di forza positivo e utilizzabile
         </text>
-        <text x="16" y="42" className="chart-note">
+        <text x="16" y="40" className="chart-note">
           Valutati: {points.filter((entry) => entry.value !== undefined).length}/{points.length}
         </text>
       </svg>
@@ -4150,19 +4441,29 @@ function StrengthsStarChart({
 
 function ChartBackground({
   count,
-  center,
+  cx,
+  cy,
   radius,
   labels,
+  sublabels,
   ticks,
   strength = false,
+  labelOffset,
+  maxChars = 20,
 }: {
   count: number;
-  center: number;
+  cx: number;
+  cy: number;
   radius: number;
   labels: string[];
+  sublabels?: string[];
   ticks: number[];
   strength?: boolean;
+  labelOffset?: number;
+  maxChars?: number;
 }) {
+  const axes = Math.max(count, 1);
+  const offset = labelOffset ?? (count > 10 ? 16 : 22);
   const rings = strength ? [1 / 3, 2 / 3, 1] : [0.2, 0.4, 0.6, 0.8, 1];
   return (
     <>
@@ -4171,7 +4472,7 @@ function ChartBackground({
           key={ring}
           points={labels
             .map((_, index) =>
-              polarPoint(center, radius * ring, index, Math.max(count, 1)),
+              polarPointAt(cx, cy, radius * ring, index, axes),
             )
             .map(formatPoint)
             .join(" ")}
@@ -4179,30 +4480,74 @@ function ChartBackground({
         />
       ))}
       {labels.map((label, index) => {
-        const end = polarPoint(center, radius, index, Math.max(count, 1));
-        const text = polarPoint(
-          center,
-          radius + (count > 10 ? 37 : 48),
-          index,
-          Math.max(count, 1),
-        );
+        const end = polarPointAt(cx, cy, radius, index, axes);
+        const pos = polarPointAt(cx, cy, radius + offset, index, axes);
+        const cos = Math.cos(pos.angle);
+        const sin = Math.sin(pos.angle);
+        const anchor = Math.abs(cos) < 0.08 ? "middle" : cos > 0 ? "start" : "end";
+
+        if (sublabels) {
+          const titleY = sin < -0.95 ? cy - radius - 34 : pos.y - 7;
+          const subY = sin < -0.95 ? cy - radius - 18 : pos.y + 9;
+          return (
+            <g key={`${label}-${index}`}>
+              <line
+                x1={cx}
+                y1={cy}
+                x2={end.x}
+                y2={end.y}
+                className="star-axis"
+              />
+              <text
+                x={pos.x}
+                y={titleY}
+                textAnchor={anchor}
+                dominantBaseline="middle"
+              >
+                {label}
+              </text>
+              <text
+                x={pos.x}
+                y={subY}
+                textAnchor={anchor}
+                dominantBaseline="middle"
+                className="coverage-label"
+              >
+                {sublabels[index]}
+              </text>
+            </g>
+          );
+        }
+
+        const lines = wrapAxisLabel(label, maxChars);
+        const lineYs = sin < -0.95
+          ? lines.map((_, i) => cy - radius - (lines.length > 1 ? 28 : 20) + i * 13)
+          : sin > 0.85
+            ? lines.map((_, i) => pos.y + 2 + i * 13)
+            : lines.length === 1
+              ? [pos.y]
+              : [pos.y - 6, pos.y + 7];
+
         return (
           <g key={`${label}-${index}`}>
             <line
-              x1={center}
-              y1={center}
+              x1={cx}
+              y1={cy}
               x2={end.x}
               y2={end.y}
               className="star-axis"
             />
             <text
-              x={text.x}
-              y={text.y}
-              textAnchor="middle"
+              x={pos.x}
+              textAnchor={anchor}
               dominantBaseline="middle"
               className={count > 10 ? "dense-axis-label" : ""}
             >
-              {label}
+              {lines.map((line, lineIndex) => (
+                <tspan key={lineIndex} x={pos.x} y={lineYs[lineIndex]}>
+                  {line}
+                </tspan>
+              ))}
             </text>
           </g>
         );
@@ -4212,8 +4557,8 @@ function ChartBackground({
         return (
           <text
             key={tick}
-            x={center + 5}
-            y={center - radius * ratio + (index === 0 ? -4 : 0)}
+            x={cx + 6}
+            y={cy - radius * ratio + (index === 0 ? -4 : -2)}
             className="radial-tick"
           >
             {tick}
@@ -4235,15 +4580,15 @@ function StackedDomainChart({
 }) {
   const width = 780;
   const rowHeight = 42;
-  const height = 72 + bands.length * rowHeight;
-  const barX = 190;
+  const height = 44 + bands.length * rowHeight;
+  const barX = 180;
   const barWidth = 520;
   return (
     <figure className="star-card wide-chart">
       <figcaption>{title}</figcaption>
       <svg id={id} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}>
         {bands.map((entry, index) => {
-          const y = 40 + index * rowHeight;
+          const y = 24 + index * rowHeight;
           let x = barX;
           return (
             <g key={entry.domain.id}>
@@ -4272,7 +4617,7 @@ function StackedDomainChart({
                 height="22"
                 className="bar-outline"
               />
-              <text x={barX + barWidth + 10} y={y + 16} className="coverage-label">
+              <text x={barX + barWidth + 12} y={y + 16} className="coverage-label">
                 {entry.answered}/{entry.total}
               </text>
             </g>
@@ -4387,11 +4732,18 @@ function EmptyAssessment({
   );
 }
 
-function polarPoint(center: number, radius: number, index: number, total: number) {
+function polarPointAt(
+  cx: number,
+  cy: number,
+  radius: number,
+  index: number,
+  total: number,
+) {
   const angle = -Math.PI / 2 + (index / total) * Math.PI * 2;
   return {
-    x: center + Math.cos(angle) * radius,
-    y: center + Math.sin(angle) * radius,
+    x: cx + Math.cos(angle) * radius,
+    y: cy + Math.sin(angle) * radius,
+    angle,
   };
 }
 
@@ -4399,8 +4751,35 @@ function formatPoint(point: { x: number; y: number }) {
   return `${Math.round(point.x * 10) / 10},${Math.round(point.y * 10) / 10}`;
 }
 
-function shortenLabel(label: string) {
-  return label.length > 14 ? `${label.slice(0, 13)}…` : label;
+function wrapAxisLabel(label: string, maxChars = 20): string[] {
+  if (label.length <= maxChars) return [label];
+  const splitCandidates: number[] = [];
+  for (let i = 1; i < label.length - 1; i += 1) {
+    if (label[i] === " " || label[i] === "/") splitCandidates.push(i);
+  }
+  let bestPair: [string, string] | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const idx of splitCandidates) {
+    const keepSeparator = label[idx] === "/";
+    const left = label.slice(0, keepSeparator ? idx + 1 : idx).trim();
+    const right = label.slice(idx + 1).trim();
+    if (!left || !right) continue;
+    const maxLen = Math.max(left.length, right.length);
+    const diff = Math.abs(left.length - right.length);
+    const overflow =
+      Math.max(0, left.length - maxChars) + Math.max(0, right.length - maxChars);
+    const score = overflow * 100 + maxLen * 2 + diff;
+    if (score < bestScore) {
+      bestScore = score;
+      bestPair = [left, right];
+    }
+  }
+  if (!bestPair) {
+    return [`${label.slice(0, maxChars - 1)}…`];
+  }
+  return bestPair.map((line) =>
+    line.length > maxChars ? `${line.slice(0, maxChars - 1)}…` : line,
+  );
 }
 
 function formatDate(date: string) {

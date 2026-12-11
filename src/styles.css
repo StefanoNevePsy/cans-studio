@@ -1094,16 +1094,16 @@ button:disabled {
 }
 
 .star-legend text,
-.chart-note,
-.radial-tick,
-.bar-label,
+.star-card text.chart-note,
+.star-card text.radial-tick,
+.star-card text.bar-label,
 .matrix-label {
   fill: var(--muted);
   font-size: 0.78rem;
   font-weight: 700;
 }
 
-.radial-tick {
+.star-card text.radial-tick {
   font-size: 0.7rem;
 }
 
@@ -1407,7 +1407,11 @@ button:disabled {
   }
 
   .star-card text {
-    font-size: 0.7rem;
+    font-size: 0.76rem;
+  }
+
+  .star-card text.dense-axis-label {
+    font-size: 0.75rem;
   }
 
   .table-head {
@@ -1743,14 +1747,15 @@ button:disabled {
   fill: oklch(0.62 0.22 29);
 }
 
-.coverage-label {
+.star-card text.coverage-label {
   fill: var(--muted);
-  font-size: 0.68rem;
+  font-size: 0.72rem;
   font-weight: 680;
 }
 
-.dense-axis-label {
-  font-size: 0.58rem;
+.star-card text.dense-axis-label {
+  font-size: 0.75rem;
+  font-weight: 680;
 }
 
 .final-coverage {

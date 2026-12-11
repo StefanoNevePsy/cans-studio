@@ -7,7 +7,7 @@ after(() => vite.close());
 const { applicability, completeCoverage, compareScore, instrumentItems, resultCounts, sourceEvidence, ageAt } =
   await vite.ssrLoadModule("/src/scoring.ts");
 const { getInstrument } = await vite.ssrLoadModule("/src/cansData.ts");
-const { encryptBackup, decryptBackup } = await vite.ssrLoadModule("/src/App.tsx");
+const { encryptBackup, decryptBackup, demoState } = await vite.ssrLoadModule("/src/App.tsx");
 const instrument = getInstrument("cans-5-17");
 const context = { caregiver: "yes", placement: "none" };
 const need = "517-life-family";
@@ -100,4 +100,46 @@ test("decrypt a legacy backup and re-export without inventing or losing scores",
   const exported = await encryptBackup(imported, passphrase);
   assert.deepEqual((await decryptBackup(exported, passphrase)).assessments,
     JSON.parse(JSON.stringify(imported.assessments)));
+});
+
+test("Luca demo case demonstrates 3-source fusion with item notes and resolved discordances", () => {
+  const state = demoState();
+  const luca = state.patients.find((patient) => patient.id === "demo-luca");
+  assert.ok(luca);
+  const lucaAssessments = state.assessments.filter((entry) => entry.patientId === luca.id);
+  assert.equal(lucaAssessments.length, 2);
+
+  for (const assessment of lucaAssessments) {
+    assert.equal(assessment.status, "final");
+    assert.equal(assessment.verifiedScoring, true);
+    assert.equal(assessment.administrations.length, 3);
+
+    const school = assessment.administrations.find((admin) => admin.respondentRole.includes("Insegnante"));
+    assert.ok(school);
+    assert.equal(school.scores["517-life-sleep"], undefined);
+    assert.equal(school.scores["517-care-stress"], undefined);
+
+    for (const admin of assessment.administrations) {
+      assert.equal(admin.status, "completed");
+      assert.ok(Object.values(admin.itemNotes).filter(Boolean).length >= 5);
+      assert.ok(admin.notes.trim().length > 0);
+    }
+
+    const age = ageAt(luca.birthDate, assessment.date);
+    const coverage = applicability(instrument, assessment.finalScores, age, assessment.context ?? {});
+    assert.equal(completeCoverage(coverage), true);
+
+    let discordantCount = 0;
+    for (const itemId of coverage.ids) {
+      const evidence = sourceEvidence(assessment.administrations, itemId);
+      assert.equal(assessment.fusionEvidence?.[itemId], evidence.fingerprint);
+      assert.notEqual(assessment.finalScores[itemId], undefined);
+      if (evidence.discordant) {
+        discordantCount += 1;
+        assert.ok(assessment.finalItemNotes[itemId]?.trim(), `Missing fusion note for discordant item ${itemId}`);
+      }
+    }
+    assert.ok(discordantCount >= 4, `Expected multiple discordant items, got ${discordantCount}`);
+    assert.ok(assessment.finalNotes.trim().length > 0);
+  }
 });
