@@ -24,6 +24,8 @@ import {
   MessageSquarePlus,
   Moon,
   Pause,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Play,
   Plus,
@@ -791,7 +793,41 @@ function demoState(): StoredState {
   assessment.context = { caregiver: "yes", placement: "none" };
   assessment.administrations[0].label = "Famiglia";
   assessment.administrations.push({ ...createAdministration(2), label: "Scuola" });
-  return { ...state, patients: [patient], assessments: [assessment], selectedPatientId: patient.id,
+  const example = { id: "demo-luca", code: "DEMO-LUCA", firstName: "Luca", lastName: "Esempio", birthDate: "2014-04-23", createdAt: "2026-09-10" };
+  const instrument = getInstrument("cans-5-17");
+  const exampleContext: Context = { caregiver: "yes", placement: "none" };
+  const strengths = {
+    "517-str-family": 0, "517-str-interpersonal": 1, "517-str-optimism": 2,
+    "517-str-school": 2, "517-str-attitudes": 1, "517-str-talents": 0,
+    "517-str-spiritual": 3, "517-str-community": 3, "517-str-relationship": 1,
+    "517-str-involvement": 1, "517-str-natural": 2, "517-str-curiosity": 1,
+    "517-str-perseverance": 2, "517-str-resilience": 2, "517-str-expression": 1,
+  };
+  const examples = [
+    { date: "2026-09-10", scores: { "517-life-sleep": 2, "517-life-social": 2, "517-school-attendance": 3,
+      "517-school-peers": 2, "517-emo-anxiety": 2, "517-emo-impulsivity": 1 } },
+    { date: "2026-12-09", scores: { "517-life-sleep": 1, "517-life-social": 1, "517-school-attendance": 2,
+      "517-school-peers": 1, "517-emo-anxiety": 2, "517-emo-impulsivity": 1,
+      "517-str-school": 1, "517-str-perseverance": 1 } },
+  ].map(({ date, scores }, index): Assessment => {
+    const timepoint = createAssessment(example.id, instrument.id, index);
+    const values: Assessment["finalScores"] = { ...strengths, ...scores };
+    const applicable = applicability(instrument, values, ageAt(example.birthDate, date), exampleContext);
+    const finalScores = Object.fromEntries([...applicable.ids].map((id) => [id, values[id] ?? 0]));
+    const source: Administration = {
+      ...timepoint.administrations[0], label: "Colloquio di équipe", date, status: "completed",
+      scores: finalScores, updatedAt: date,
+      itemNotes: { "517-school-attendance": index === 0
+        ? "Nella vignetta, Luca frequenta solo saltuariamente."
+        : "Nella vignetta, Luca ha ripreso a frequentare con un accordo graduale." },
+    };
+    return {
+      ...timepoint, date, context: exampleContext, administrations: [source], finalScores,
+      status: "final", verifiedScoring: true, finalizedAt: date, updatedAt: date,
+      fusionEvidence: Object.fromEntries([...applicable.ids].map((id) => [id, sourceEvidence([source], id).fingerprint])),
+    };
+  });
+  return { ...state, patients: [patient, example], assessments: [assessment, ...examples], selectedPatientId: patient.id,
     selectedAssessmentId: assessment.id, selectedAdministrationId: assessment.administrations[0].id };
 }
 
@@ -802,6 +838,7 @@ function App() {
 
 function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => void }) {
   const [state, setState] = useState<StoredState>(() => demo ? demoState() : loadState());
+  const [sidebarOpen, setSidebarOpen] = useState(() => !window.matchMedia("(max-width: 860px)").matches);
   const [theme, setTheme] = useState<ThemeMode>(() =>
     localStorage.getItem(themeKey) === "dark" ? "dark" : "light",
   );
@@ -820,6 +857,7 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
   const [showOnlyDiscordant, setShowOnlyDiscordant] = useState(true);
   const [notice, setNotice] = useState("");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const sidebarToggle = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!demo) localStorage.setItem(storageKey, JSON.stringify(state));
@@ -908,6 +946,11 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
     const firstAssessment = state.assessments
       .filter((assessment) => assessment.patientId === patientId)
       .sort((left, right) => right.date.localeCompare(left.date))[0];
+    if (demo) setTab(firstAssessment?.status === "final" ? "results" : "score");
+    if (window.matchMedia("(max-width: 860px)").matches) {
+      setSidebarOpen(false);
+      sidebarToggle.current?.focus();
+    }
     updateState((current) => ({
       ...current,
       selectedPatientId: patientId,
@@ -1575,8 +1618,8 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
   })();
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar" aria-label="Persone">
+    <div className={`app-shell ${sidebarOpen ? "" : "sidebar-collapsed"}`}>
+      <aside className="sidebar" id="people-sidebar" aria-label="Persone" hidden={!sidebarOpen}>
         <div className="brand-block">
           <div className="brand-mark" aria-hidden="true">
             <Radar size={21} />
@@ -1622,6 +1665,7 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
                 <span>
                   {formatDate(patient.birthDate)} · {patient.code}
                 </span>
+                {demo && <span className="demo-case-purpose">{patient.id === "demo-nora" ? "Compilazione e fusione" : "Risultati e confronto"}</span>}
               </span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
@@ -1722,7 +1766,15 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
 
       <main className="workspace" id="main-content">
         <header className="topbar">
-          <div>
+          <div className="topbar-person">
+            <button type="button" className="icon-button sidebar-toggle" ref={sidebarToggle}
+              aria-controls="people-sidebar" aria-expanded={sidebarOpen}
+              aria-label={sidebarOpen ? "Nascondi sidebar persone" : "Mostra sidebar persone"}
+              title={sidebarOpen ? "Nascondi persone" : "Mostra persone"}
+              onClick={() => setSidebarOpen((open) => !open)}>
+              {sidebarOpen ? <PanelLeftClose size={19} /> : <PanelLeftOpen size={19} />}
+            </button>
+            <div className="topbar-person-copy">
             <p className="eyeline">Persona selezionata</p>
             <h1>
               {selectedPatient ? patientName(selectedPatient) : "Nessuna persona selezionata"}
@@ -1735,6 +1787,7 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
                   <span>{patientAssessments.length} intervalli T</span>
                 </>
               )}
+            </div>
             </div>
           </div>
           <div className="topbar-actions">

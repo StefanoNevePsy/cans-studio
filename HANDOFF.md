@@ -16,7 +16,9 @@ essere avviato manualmente.
    import dei manuali o distribuzione, eseguire anche `npm run build:demo`
    e ispezionare il contenuto di `dist`.
 4. `npm run dev` apre l'archivio locale e consente di entrare nella demo dal
-   pulsante **Apri demo di Nora**. Per controllare l'artefatto destinato a Pages,
+   pulsante **Apri demo di Nora**. Nora è predisposta per la fusione; Luca ha
+   due T finali e apre direttamente **Risultati finali**, da cui si passa al
+   **Confronto**. Per controllare l'artefatto destinato a Pages,
    usare `npm run build:demo` seguito da `npm run preview`.
 
 ## Regole da preservare

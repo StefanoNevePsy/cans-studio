@@ -104,9 +104,18 @@ textarea:focus-visible {
 }
 
 .app-shell {
+  --sidebar-width: 16rem;
   display: grid;
-  grid-template-columns: 20rem minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
   min-height: 100vh;
+}
+
+.app-shell.sidebar-collapsed {
+  --sidebar-width: 0rem;
+}
+
+.sidebar[hidden] {
+  display: none;
 }
 
 .sidebar {
@@ -115,11 +124,11 @@ textarea:focus-visible {
   top: 0;
   bottom: 0;
   left: 0;
-  width: 20rem;
+  width: var(--sidebar-width);
   height: 100dvh;
   border-right: 1px solid var(--border);
   background: var(--surface);
-  padding: var(--space-4);
+  padding: var(--space-3);
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -278,6 +287,11 @@ textarea {
   flex: 1;
 }
 
+.patient-text .demo-case-purpose {
+  white-space: normal;
+  line-height: 1.25;
+}
+
 .patient-text strong,
 .patient-text span {
   overflow: hidden;
@@ -329,6 +343,8 @@ textarea {
   display: grid;
   align-content: start;
   gap: var(--space-5);
+  grid-template-columns: minmax(0, 1fr);
+  container-type: inline-size;
 }
 
 .topbar {
@@ -336,6 +352,23 @@ textarea {
   justify-content: space-between;
   align-items: flex-start;
   gap: var(--space-5);
+  flex-wrap: wrap;
+}
+
+.topbar-person {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.topbar-person-copy {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-toggle {
+  flex: 0 0 auto;
 }
 
 h1,
@@ -587,12 +620,12 @@ button:disabled {
 
 .score-matrix-column {
   min-width: 0;
-  overflow-x: auto;
+  container-type: inline-size;
 }
 
 .score-matrix {
   display: grid;
-  min-width: 28.5rem;
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
@@ -602,7 +635,7 @@ button:disabled {
 .score-matrix-head,
 .score-row {
   display: grid;
-  grid-template-columns: minmax(10rem, 1fr) repeat(4, 2.65rem) 4.15rem;
+  grid-template-columns: minmax(0, 1fr) repeat(4, 2.65rem) 4.15rem;
   column-gap: var(--space-1);
   align-items: center;
 }
@@ -1267,14 +1300,6 @@ button:disabled {
 }
 
 @media (max-width: 1180px) {
-  .app-shell {
-    grid-template-columns: 17rem minmax(0, 1fr);
-  }
-
-  .sidebar {
-    width: 17rem;
-  }
-
   .scoring-grid,
   .results-grid,
   .star-layout,
@@ -1311,8 +1336,9 @@ button:disabled {
     position: static;
     width: auto;
     height: auto;
+    max-height: 100dvh;
     min-height: auto;
-    overflow: visible;
+    overflow: auto;
     border-right: 0;
     border-bottom: 1px solid var(--border);
   }
@@ -1369,6 +1395,15 @@ button:disabled {
   .topbar-actions > *,
   .inline-actions > * {
     flex: 1 1 auto;
+  }
+
+  .topbar-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .topbar-actions > .icon-button {
+    width: 100%;
   }
 
   .star-card text {
@@ -1456,7 +1491,7 @@ button:disabled {
 
 .assessment-context {
   display: grid;
-  grid-template-columns: minmax(31rem, 1fr) minmax(16rem, 0.7fr) auto;
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr) auto;
   align-items: end;
   gap: var(--space-4);
   padding: var(--space-4) var(--space-5);
@@ -1466,7 +1501,7 @@ button:disabled {
 
 .timepoint-fields {
   display: grid;
-  grid-template-columns: minmax(8rem, 0.7fr) minmax(9rem, 0.7fr) minmax(13rem, 1fr);
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 0.9fr) minmax(0, 1fr);
   gap: var(--space-3);
 }
 
@@ -2717,10 +2752,6 @@ button:disabled {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
-  .score-matrix {
-    min-width: 21rem;
-  }
-
   .score-matrix-head,
   .score-row {
     grid-template-columns: minmax(7rem, 1fr) repeat(4, 2.2rem) 3.8rem;
@@ -2807,6 +2838,74 @@ button:disabled {
 
   .formal-star svg {
     min-height: 23rem;
+  }
+}
+
+.assessment-context label,
+.assessment-context input,
+.assessment-context select,
+.source-metadata input,
+.source-card-main > *,
+.chart-pair > *,
+.content-grid > * {
+  min-width: 0;
+}
+
+.assessment-context input,
+.assessment-context select {
+  width: 100%;
+}
+
+@container (max-width: 62rem) {
+  .assessment-context {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 0.65fr);
+  }
+
+  .context-status {
+    grid-column: 1 / -1;
+    justify-content: space-between;
+  }
+
+  .archive-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 40rem) {
+  .assessment-context {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .table-head,
+  .table-row {
+    grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
+    overflow-wrap: anywhere;
+  }
+
+  .panel-heading {
+    display: grid;
+  }
+}
+
+@container (max-width: 25rem) {
+  .score-matrix-head,
+  .inline-module .score-matrix-head {
+    display: none;
+  }
+
+  .score-row,
+  .inline-module .score-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    gap: var(--space-2) var(--space-1);
+  }
+
+  .item-copy {
+    grid-column: 1 / -1;
+  }
+
+  .matrix-score-button,
+  .inline-module .matrix-score-button {
+    width: min(100%, 2.45rem);
   }
 }
 .applicability-controls {
