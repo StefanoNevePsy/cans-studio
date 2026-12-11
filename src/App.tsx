@@ -29,6 +29,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Printer,
   Radar,
   RotateCcw,
   Search,
@@ -192,6 +193,7 @@ interface FusionDraft {
   scores: Record<string, number | undefined>;
   notes: Record<string, string | undefined>;
   evidence: Record<string, string>;
+  finalNotes: string;
 }
 
 
@@ -741,6 +743,47 @@ const downloadSvgPng = async (svg: SVGSVGElement, fileName: string) => {
   clone.setAttribute("width", String(width));
   clone.setAttribute("height", String(height));
 
+  const rootStyle = getComputedStyle(document.documentElement);
+  const cssVar = (name: string, fallback: string) =>
+    rootStyle.getPropertyValue(name).trim() || fallback;
+  const bg = cssVar("--bg", "#ffffff");
+  const ink = cssVar("--ink", "#1e2030");
+  const muted = cssVar("--muted", "#5b5d70");
+  const border = cssVar("--border", "#d8dae3");
+  const info = cssVar("--info", "#3b76c4");
+  const warning = cssVar("--warning", "#c88628");
+  const danger = cssVar("--danger", "#c74a38");
+  const accent = cssVar("--accent", "#2b9e8f");
+  const surfaceStrong = cssVar("--surface-strong", "#eef0f5");
+  const fontFamily =
+    rootStyle.fontFamily ||
+    '-apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif';
+
+  const styleEl = document.createElementNS("http://www.w3.org/2000/svg", "style");
+  styleEl.textContent = `
+    text { font-family: ${fontFamily}; fill: ${muted}; font-size: 13px; font-weight: 700; }
+    .star-ring, .bar-outline { fill: none; stroke: ${border}; stroke-width: 1; }
+    .star-axis { stroke: ${border}; stroke-width: 1; }
+    .star-previous { fill: none; stroke: ${accent}; stroke-width: 2; stroke-dasharray: 7 6; }
+    .cans-band { stroke: ${ink}; stroke-opacity: 0.52; stroke-width: 1.25; stroke-linejoin: round; }
+    .cans-band.score-0, .legend-fill.score-0 { fill: oklch(0.62 0.17 145); }
+    .cans-band.score-1, .legend-fill.score-1 { fill: oklch(0.88 0.18 102); }
+    .cans-band.score-2, .legend-fill.score-2 { fill: oklch(0.76 0.17 68); }
+    .cans-band.score-3, .legend-fill.score-3 { fill: oklch(0.62 0.22 29); }
+    .strength-fill { fill: oklch(0.50 0.13 250 / 0.58); stroke: ${info}; stroke-width: 2.5; }
+    .strength-dot { fill: ${bg}; stroke: ${info}; stroke-width: 2; }
+    .strength-dot.raw-0, .strength-dot.raw-1 { fill: ${info}; }
+    .strength-dot.raw-2 { fill: ${warning}; stroke: ${warning}; }
+    .strength-dot.raw-3, .strength-dot.raw-empty { fill: ${bg}; stroke: ${danger}; }
+    .star-legend text, .chart-note, .bar-label { font-size: 12.5px; }
+    .radial-tick { font-size: 11px; }
+    .coverage-label { font-size: 11.5px; font-weight: 680; }
+    .dense-axis-label { font-size: 12px; font-weight: 680; }
+    .chart-tooltip-box { fill: ${surfaceStrong}; stroke: ${border}; stroke-width: 1; }
+    .chart-tooltip-text { fill: ${ink}; font-size: 11.5px; font-weight: 650; }
+  `;
+  clone.insertBefore(styleEl, clone.firstChild);
+
   const serialized = new XMLSerializer().serializeToString(clone);
   const imageUrl = URL.createObjectURL(
     new Blob([serialized], { type: "image/svg+xml;charset=utf-8" }),
@@ -760,8 +803,7 @@ const downloadSvgPng = async (svg: SVGSVGElement, fileName: string) => {
   const context = canvas.getContext("2d");
   if (!context) return;
   context.scale(scale, scale);
-  context.fillStyle =
-    getComputedStyle(document.documentElement).getPropertyValue("--bg").trim() || "white";
+  context.fillStyle = bg;
   context.fillRect(0, 0, width, height);
   context.drawImage(image, 0, 0, width, height);
   URL.revokeObjectURL(imageUrl);
@@ -1508,8 +1550,17 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
         scores[item.id] = source.proposal;
       }
     });
-    setFusionDraft({ scores, notes, evidence });
-    setShowOnlyDiscordant(false);
+    const fusionCoverage = applicability(instrument, scores, age, context);
+    const hasDiscordant = [...fusionCoverage.ids].some(
+      (id) => sourceEvidence(selectedAssessment.administrations, id).discordant,
+    );
+    setFusionDraft({
+      scores,
+      notes,
+      evidence,
+      finalNotes: selectedAssessment.finalNotes ?? "",
+    });
+    setShowOnlyDiscordant(hasDiscordant);
   };
 
   const saveFusion = (final: boolean) => {
@@ -1530,6 +1581,7 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
               fusionEvidence: fusionDraft.evidence,
               finalScores: { ...assessment.finalScores, ...Object.fromEntries([...coverage.ids].map((id) => [id, fusionDraft.scores[id]])) },
               finalItemNotes: { ...assessment.finalItemNotes, ...Object.fromEntries([...coverage.ids].map((id) => [id, fusionDraft.notes[id]])) },
+              finalNotes: fusionDraft.finalNotes,
               finalizedAt: final ? finalizedAt : undefined,
               updatedAt: finalizedAt,
             }
@@ -2227,6 +2279,7 @@ function Workspace({ demo, switchMode }: { demo: boolean; switchMode?: () => voi
             {tab === "results" && (
               <ResultsView
                 instrument={instrument}
+                patient={selectedPatient}
                 assessment={{ ...selectedAssessment, finalScores: fusionScores(selectedAssessment) }}
                 definitive={isFinal(selectedAssessment, selectedPatient)}
                 finalCompletion={finalCompletion}
@@ -2874,6 +2927,7 @@ function ScoringView({
   addAdministration: () => void;
   startFusion: () => void;
 }) {
+  const [onlyUnanswered, setOnlyUnanswered] = useState(false);
   const readOnly = viewingFinal || administration.status !== "in_progress";
   const inlineModuleByItemId = useMemo(() => {
     const result = new Map<string, CansDomain>();
@@ -2899,6 +2953,30 @@ function ScoringView({
     return result;
   }, [displayedDomains, instrument.domains, triggeredModuleIds, administration.scores]);
 
+  const visibleDomains = useMemo(
+    () =>
+      displayedDomains
+        .map((domain) => {
+          const answeredCount = domain.items.filter(
+            (item) => administration.scores[item.id] !== undefined,
+          ).length;
+          const items = onlyUnanswered
+            ? domain.items.filter(
+                (item) =>
+                  administration.scores[item.id] === undefined ||
+                  Boolean(
+                    inlineModuleByItemId
+                      .get(item.id)
+                      ?.items.some((sub) => administration.scores[sub.id] === undefined),
+                  ),
+              )
+            : domain.items;
+          return { domain, items, answeredCount, totalCount: domain.items.length };
+        })
+        .filter((entry) => entry.items.length > 0),
+    [displayedDomains, administration.scores, onlyUnanswered, inlineModuleByItemId],
+  );
+
   return (
     <section className="content-grid scoring-grid">
       <div className="main-panel">
@@ -2912,21 +2990,36 @@ function ScoringView({
                 : "Ogni modifica viene salvata automaticamente in questa fonte."}
             </p>
           </div>
-          <label className="domain-filter">
-            Dominio
-            <select
-              value={domainFilter}
-              onChange={(event) => setDomainFilter(event.target.value)}
-            >
-              <option value="all-core">Domini principali</option>
-              <option value="all">Tutto lo strumento</option>
-              {instrument.domains.map((domain) => (
-                <option value={domain.id} key={domain.id}>
-                  {domain.title}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="scoring-controls">
+            <label className="domain-filter">
+              Dominio
+              <select
+                value={domainFilter}
+                onChange={(event) => setDomainFilter(event.target.value)}
+              >
+                <option value="all-core">Domini principali</option>
+                <option value="all">Tutto lo strumento</option>
+                {instrument.domains.map((domain) => {
+                  const answered = domain.items.filter(
+                    (item) => administration.scores[item.id] !== undefined,
+                  ).length;
+                  return (
+                    <option value={domain.id} key={domain.id}>
+                      {domain.title} ({answered}/{domain.items.length})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+            <label className="toggle-control">
+              <input
+                type="checkbox"
+                checked={onlyUnanswered}
+                onChange={(event) => setOnlyUnanswered(event.target.checked)}
+              />
+              <span>Solo non compilati</span>
+            </label>
+          </div>
         </div>
 
         <div
@@ -3033,77 +3126,93 @@ function ScoringView({
         </div>}
 
         <div className="domain-stack">
-          {displayedDomains.map((domain) => (
-            <section
-              className={`domain-section ${
-                domain.items.length >= 10 ? "is-wide" : ""
-              } ${activatedModuleIds.has(domain.id) ? "is-activated-module" : ""}`}
-              key={domain.id}
-            >
-              <div className="domain-title">
-                <div>
-                  <h3>{domain.title}</h3>
-                  <p>
-                    {activatedModuleIds.has(domain.id)
-                      ? "Modulo attivato dal punteggio di screening"
-                      : domain.type === "module"
-                      ? "Modulo di approfondimento"
-                      : domain.type === "placement"
-                        ? "Modulo collocamento"
-                        : domain.type === "transition"
-                          ? "Dominio di transizione"
-                          : "Dominio principale"}
-                  </p>
+          {visibleDomains.length ? (
+            visibleDomains.map(({ domain, items: domainVisibleItems, answeredCount, totalCount }) => (
+              <section
+                className={`domain-section ${
+                  domainVisibleItems.length >= 10 ? "is-wide" : ""
+                } ${activatedModuleIds.has(domain.id) ? "is-activated-module" : ""}`}
+                key={domain.id}
+              >
+                <div className="domain-title">
+                  <div>
+                    <h3>{domain.title}</h3>
+                    <p>
+                      {activatedModuleIds.has(domain.id)
+                        ? "Modulo attivato dal punteggio di screening"
+                        : domain.type === "module"
+                        ? "Modulo di approfondimento"
+                        : domain.type === "placement"
+                          ? "Modulo collocamento"
+                          : domain.type === "transition"
+                            ? "Dominio di transizione"
+                            : "Dominio principale"}
+                    </p>
+                  </div>
+                  <span>{answeredCount}/{totalCount} compilati</span>
                 </div>
-                <span>{domain.items.length} item</span>
-              </div>
-              <div className="domain-matrix">
-                {splitDomainItems(domain.items).map((items, columnIndex) => (
-                  <div
-                    className="score-matrix-column"
-                    key={`${domain.id}-column-${columnIndex}`}
-                  >
-                    <div className="score-matrix">
-                      <div className="score-matrix-head" aria-hidden="true">
-                        <span>Item</span>
-                        <span>0</span>
-                        <span>1</span>
-                        <span>2</span>
-                        <span>3</span>
-                        <span>Azioni</span>
-                      </div>
-                      {items.map((item) => {
-                        const inlineModule = inlineModuleByItemId.get(item.id);
-                        return (
-                          <Fragment key={item.id}>
-                            <ScoreRow
-                              item={item}
-                              value={administration.scores[item.id]}
-                              note={administration.itemNotes[item.id] ?? ""}
-                              setScore={setScore}
-                              setNote={setItemNote}
-                              openInfo={openInfo}
-                              readOnly={readOnly}
-                            />
-                            {inlineModule && (
-                              <InlineModuleBlock
-                                domain={inlineModule}
-                                administration={administration}
+                <div className="domain-matrix">
+                  {splitDomainItems(domainVisibleItems).map((items, columnIndex) => (
+                    <div
+                      className="score-matrix-column"
+                      key={`${domain.id}-column-${columnIndex}`}
+                    >
+                      <div className="score-matrix">
+                        <div className="score-matrix-head" aria-hidden="true">
+                          <span>Item</span>
+                          <span>0</span>
+                          <span>1</span>
+                          <span>2</span>
+                          <span>3</span>
+                          <span>Azioni</span>
+                        </div>
+                        {items.map((item) => {
+                          const inlineModule = inlineModuleByItemId.get(item.id);
+                          return (
+                            <Fragment key={item.id}>
+                              <ScoreRow
+                                item={item}
+                                value={administration.scores[item.id]}
+                                note={administration.itemNotes[item.id] ?? ""}
                                 setScore={setScore}
                                 setNote={setItemNote}
                                 openInfo={openInfo}
                                 readOnly={readOnly}
                               />
-                            )}
-                          </Fragment>
-                        );
-                      })}
+                              {inlineModule && (
+                                <InlineModuleBlock
+                                  domain={inlineModule}
+                                  administration={administration}
+                                  setScore={setScore}
+                                  setNote={setItemNote}
+                                  openInfo={openInfo}
+                                  readOnly={readOnly}
+                                />
+                              )}
+                            </Fragment>
+                          );
+                        })}
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            </section>
-          ))}
+                  ))}
+                </div>
+              </section>
+            ))
+          ) : (
+            <div className="empty-inline">
+              <CheckCircle2 size={24} />
+              <p>
+                Tutti gli item dei domini selezionati risultano già compilati.{" "}
+                <button
+                  className="link-button"
+                  type="button"
+                  onClick={() => setOnlyUnanswered(false)}
+                >
+                  Mostra tutti gli item
+                </button>
+              </p>
+            </div>
+          )}
         </div>
       </div>
 
@@ -3854,7 +3963,35 @@ function FusionDialog({
                     })}
                   </div>
                   <div className="final-decision">
-                    <span>Punteggio finale</span>
+                    <div className="final-decision-head">
+                      <span>Punteggio finale</span>
+                      {assessment.administrations.some((admin) =>
+                        Boolean(admin.itemNotes[item.id]?.trim()),
+                      ) && (
+                        <button
+                          type="button"
+                          className="mini-text-button"
+                          onClick={() => {
+                            const mergedNotes = assessment.administrations
+                              .filter((admin) => Boolean(admin.itemNotes[item.id]?.trim()))
+                              .map(
+                                (admin) =>
+                                  `${admin.label}: ${admin.itemNotes[item.id]!.trim()}`,
+                              )
+                              .join(" | ");
+                            setDraft({
+                              ...draft,
+                              notes: {
+                                ...draft.notes,
+                                [item.id]: mergedNotes || undefined,
+                              },
+                            });
+                          }}
+                        >
+                          Riprendi note fonti
+                        </button>
+                      )}
+                    </div>
                     <div className="score-buttons compact-buttons">
                       {values.map((value) => (
                         <button
@@ -3898,11 +4035,26 @@ function FusionDialog({
               <CheckCircle2 size={24} />
               <p>
                 {showOnlyDiscordant
-                  ? "Non ci sono punteggi discordanti. Mostra tutti gli item per controllare la proposta finale."
+                  ? "Non ci sono punteggi discordanti. Disattiva il filtro «Solo punteggi discordanti» per vedere tutti gli item."
                   : "Nessun item è stato ancora punteggiato nelle fonti."}
               </p>
             </div>
           )}
+
+          <label className="fusion-final-notes">
+            <span>Nota finale di sintesi (équipe)</span>
+            <textarea
+              rows={2}
+              value={draft.finalNotes}
+              onChange={(event) =>
+                setDraft({
+                  ...draft,
+                  finalNotes: event.target.value,
+                })
+              }
+              placeholder="Sintesi clinica condivisa della fusione, priorità e accordi tra servizi, scuola e famiglia..."
+            />
+          </label>
         </div>
 
         <div className="modal-footer fusion-footer">
@@ -3926,6 +4078,7 @@ function FusionDialog({
 
 function ResultsView({
   instrument,
+  patient,
   assessment,
   definitive,
   finalCompletion,
@@ -3934,6 +4087,7 @@ function ResultsView({
   setTab,
 }: {
   instrument: CansInstrument;
+  patient: Patient;
   assessment: Assessment;
   definitive: boolean;
   finalCompletion: ReturnType<typeof getCompletion>;
@@ -3987,6 +4141,24 @@ function ResultsView({
   return (
     <section className="content-grid results-grid">
       <div className="main-panel">
+        <div className="print-only-header">
+          <p className="eyeline">CANS Studio · Scheda di sintesi clinica</p>
+          <h1>
+            {patientName(patient)} ({patient.code})
+          </h1>
+          <p>
+            Nascita: {formatDate(patient.birthDate)} · Strumento: {instrument.title} ·{" "}
+            {assessment.interval} ({formatDate(assessment.date)}) · Fonti:{" "}
+            {assessment.administrations.length} ·{" "}
+            {definitive ? "Valutazione finale" : "Bozza"}
+          </p>
+          {assessment.finalNotes && (
+            <p className="print-final-note">
+              <strong>Sintesi d’équipe:</strong> {assessment.finalNotes}
+            </p>
+          )}
+        </div>
+
         <div className="panel-heading">
           <div>
             <p className="eyeline">
@@ -3997,10 +4169,13 @@ function ResultsView({
               Calcolati sulle sole risposte esplicite agli item applicabili.
             </p>
           </div>
-          <div className="inline-actions">
+          <div className="inline-actions no-print">
             {definitive && <button className="secondary-button" onClick={exportChartsPng}>
               <Download size={16} /> PNG grafici
             </button>}
+            <button className="secondary-button" onClick={() => window.print()}>
+              <Printer size={16} /> Stampa / PDF
+            </button>
             <button className="secondary-button" onClick={() => setTab("compare")}>
               <LineChart size={16} /> Confronta nel tempo
             </button>
@@ -4129,6 +4304,8 @@ function CompareView({ selectedAssessment, previousAssessment, instrument, patie
   instrument: CansInstrument;
   patient: Patient;
 }) {
+  const [onlyChanged, setOnlyChanged] = useState(false);
+
   if (!previousAssessment || !Object.values(selectedAssessment.finalScores).some((value) => value !== undefined) ||
     previousAssessment.instrumentId !== selectedAssessment.instrumentId) {
     return <section className="empty-panel"><LineChart size={32} /><h2>Confronto non disponibile</h2>
@@ -4139,24 +4316,120 @@ function CompareView({ selectedAssessment, previousAssessment, instrument, patie
   const beforeScores = fusionScores(previousAssessment);
   const afterScores = fusionScores(selectedAssessment);
   const rows = flattenItems(instrument).filter(({ item }) => before.ids.has(item.id) || after.ids.has(item.id));
+
+  let needsImproved = 0;
+  let needsResolved = 0;
+  let needsIncreased = 0;
+  let strengthsImproved = 0;
+  for (const { item } of rows) {
+    const a = before.ids.has(item.id) ? beforeScores[item.id] : undefined;
+    const b = after.ids.has(item.id) ? afterScores[item.id] : undefined;
+    if (a === undefined || b === undefined) continue;
+    if (item.kind === "need") {
+      if (b < a) needsImproved += 1;
+      if (a >= 2 && b < 2) needsResolved += 1;
+      if (b > a) needsIncreased += 1;
+    } else if (item.kind === "strength" && b < a) {
+      strengthsImproved += 1;
+    }
+  }
+
+  const beforeStrengths = getStrengthPoints({ ...instrument, domains: before.domains }, beforeScores);
+  const afterStrengths = getStrengthPoints({ ...instrument, domains: after.domains }, afterScores);
+  const hasStrengthChart =
+    afterStrengths.length > 0 &&
+    afterStrengths.every((entry) => entry.value !== undefined) &&
+    beforeStrengths.length === afterStrengths.length;
+
+  const visibleRows = onlyChanged
+    ? rows.filter(({ item }) => {
+        const a = before.ids.has(item.id) ? beforeScores[item.id] : undefined;
+        const b = after.ids.has(item.id) ? afterScores[item.id] : undefined;
+        return a !== b && (a !== undefined || b !== undefined);
+      })
+    : rows;
+
   return <section className="main-panel">
-    <div className="panel-heading"><h2>Confronto {previousAssessment.interval} → {selectedAssessment.interval}</h2></div>
+    <div className="panel-heading">
+      <div>
+        <p className="eyeline">Andamento clinico TCOM</p>
+        <h2>Confronto {previousAssessment.interval} → {selectedAssessment.interval}</h2>
+      </div>
+      <label className="toggle-control">
+        <input
+          type="checkbox"
+          checked={onlyChanged}
+          onChange={(event) => setOnlyChanged(event.target.checked)}
+        />
+        <span>Solo item variati</span>
+      </label>
+    </div>
     {(!isFinal(previousAssessment, patient) || !isFinal(selectedAssessment, patient)) && (
       <div className="formal-note"><Info size={17} /><p>Confronto provvisorio. Almeno una valutazione è ancora da verificare.</p></div>
     )}
+    <div className="summary-strip">
+      <Metric
+        icon={<CheckCircle2 size={18} />}
+        label="Bisogni migliorati"
+        value={needsImproved}
+        tone="success"
+      />
+      <Metric
+        icon={<Sparkles size={18} />}
+        label="Bisogni risolti (2/3→0/1)"
+        value={needsResolved}
+        tone="info"
+      />
+      <Metric
+        icon={<AlertTriangle size={18} />}
+        label="Bisogni aumentati"
+        value={needsIncreased}
+        tone={needsIncreased ? "warning" : "quiet"}
+      />
+      <Metric
+        icon={<ShieldCheck size={18} />}
+        label="PDF migliorati"
+        value={strengthsImproved}
+        tone="success"
+      />
+    </div>
+    {hasStrengthChart && (
+      <div className="compare-chart-card">
+        <StrengthsStarChart
+          points={afterStrengths}
+          previousPoints={beforeStrengths}
+          title={`Confronto punti di forza: ${previousAssessment.interval} (tratteggiato) → ${selectedAssessment.interval} (pieno)`}
+        />
+      </div>
+    )}
     <div className="trend-table">
-      <div className="table-head"><span>Item</span><span>Prima</span><span>Ora</span><span>Variazione</span></div>
-      {rows.map(({ domain, item }) => {
+      <div className="table-head"><span>Item</span><span>{previousAssessment.interval}</span><span>{selectedAssessment.interval}</span><span>Variazione</span></div>
+      {visibleRows.length ? visibleRows.map(({ domain, item }) => {
         const a = before.ids.has(item.id) ? beforeScores[item.id] : undefined;
         const b = after.ids.has(item.id) ? afterScores[item.id] : undefined;
+        const diff = compareScore(a, b);
+        const trendTone =
+          diff === "Diminuito" && item.kind !== "binary"
+            ? "is-improved"
+            : diff === "Aumentato" && item.kind !== "binary"
+              ? "is-worsened"
+              : diff === "Non confrontabile"
+                ? "is-missing"
+                : "is-unchanged";
         const display = (coverage: ReturnType<typeof applicability>, value: number | undefined) => !coverage.ids.has(item.id)
           ? coverage.undetermined.has(item.id) ? "Da confermare" : "N/A" :
           value === undefined ? "Non valutato" : item.kind === "binary" ? binaryAnchors[value] : value;
         return <div className="table-row" key={item.id}>
           <div><small>{domain.shortTitle}</small><br /><strong>{item.label}</strong></div>
-          <span>{display(before, a)}</span><span>{display(after, b)}</span><span>{compareScore(a, b)}</span>
+          <span>{display(before, a)}</span><span>{display(after, b)}</span>
+          <span className={`trend-badge ${trendTone}`}>{diff}</span>
         </div>;
-      })}
+      }) : (
+        <div className="empty-inline">
+          <Info size={20} />
+          <p>Nessuna variazione rilevata tra {previousAssessment.interval} e {selectedAssessment.interval}.</p>
+        </div>
+      )}
     </div>
   </section>;
 }
@@ -4305,10 +4578,11 @@ function CansNeedStarChart({
   bands: NeedBand[];
   title: string;
 }) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const width = 540;
-  const height = 500;
+  const height = 524;
   const cx = 270;
-  const cy = 278;
+  const cy = 274;
   const radius = 146;
   const axes = bands.length || 1;
   const bandPolygons = [3, 2, 1, 0].map((score) => ({
@@ -4327,6 +4601,11 @@ function CansNeedStarChart({
       .join(" "),
   }));
 
+  const activeBand = hoveredIndex !== null ? bands[hoveredIndex] : null;
+  const activeActionablePct = activeBand
+    ? Math.round((activeBand.percentages[2] + activeBand.percentages[3]) * 100)
+    : 0;
+
   return (
     <figure className="star-card formal-star">
       <figcaption>{title}{bands.some((entry) => !entry.answered) && " · Profili incompleti: vedi distribuzione"}</figcaption>
@@ -4340,6 +4619,10 @@ function CansNeedStarChart({
           sublabels={bands.map((entry) => `${entry.answered}/${entry.total}`)}
           ticks={[0, 20, 40, 60, 80, 100]}
           labelOffset={22}
+          onHoverAxis={setHoveredIndex}
+          onToggleAxis={(index) =>
+            setHoveredIndex((prev) => (prev === index ? null : index))
+          }
         />
         {bands.every((entry) => entry.answered > 0) && bandPolygons.map((band) => (
           <polygon
@@ -4363,6 +4646,26 @@ function CansNeedStarChart({
             </g>
           ))}
         </g>
+        {activeBand && (
+          <g transform={`translate(${cx}, ${height - 22})`}>
+            <rect
+              x="-240"
+              y="-15"
+              width="480"
+              height="28"
+              rx="6"
+              className="chart-tooltip-box"
+            />
+            <text
+              x="0"
+              y="3"
+              textAnchor="middle"
+              className="chart-tooltip-text"
+            >
+              {activeBand.domain.title}: {activeActionablePct}% azionabili · 0:{Math.round(activeBand.percentages[0] * 100)}% 1:{Math.round(activeBand.percentages[1] * 100)}% 2:{Math.round(activeBand.percentages[2] * 100)}% 3:{Math.round(activeBand.percentages[3] * 100)}%
+            </text>
+          </g>
+        )}
       </svg>
     </figure>
   );
@@ -4379,10 +4682,11 @@ function StrengthsStarChart({
   previousPoints?: StrengthPoint[];
   title: string;
 }) {
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const width = 640;
-  const height = 560;
+  const height = 584;
   const cx = 320;
-  const cy = 304;
+  const cy = 300;
   const radius = 140;
   const axes = points.length || 1;
   const current = points
@@ -4398,6 +4702,8 @@ function StrengthsStarChart({
     .map(formatPoint)
     .join(" ");
 
+  const activePoint = hoveredIndex !== null ? points[hoveredIndex] : null;
+
   return (
     <figure className="star-card formal-star">
       <figcaption>{title}</figcaption>
@@ -4412,6 +4718,10 @@ function StrengthsStarChart({
           strength
           labelOffset={16}
           maxChars={20}
+          onHoverAxis={setHoveredIndex}
+          onToggleAxis={(index) =>
+            setHoveredIndex((prev) => (prev === index ? null : index))
+          }
         />
         {previous && previousPoints?.every((entry) => entry.value !== undefined) && <polygon points={previous} className="star-previous" />}
         {points.every((entry) => entry.value !== undefined) && <polygon points={current} className="strength-fill" />}
@@ -4423,8 +4733,14 @@ function StrengthsStarChart({
               key={entry.item.id}
               cx={point.x}
               cy={point.y}
-              r="3.5"
+              r={hoveredIndex === index ? "5.5" : "3.5"}
               className={`strength-dot raw-${entry.raw ?? "empty"}`}
+              onMouseEnter={() => setHoveredIndex(index)}
+              onMouseLeave={() => setHoveredIndex(null)}
+              onClick={() =>
+                setHoveredIndex((prev) => (prev === index ? null : index))
+              }
+              style={{ cursor: "pointer" }}
             />
           );
         })}
@@ -4434,6 +4750,26 @@ function StrengthsStarChart({
         <text x="16" y="40" className="chart-note">
           Valutati: {points.filter((entry) => entry.value !== undefined).length}/{points.length}
         </text>
+        {activePoint && (
+          <g transform={`translate(${cx}, ${height - 22})`}>
+            <rect
+              x="-260"
+              y="-15"
+              width="520"
+              height="28"
+              rx="6"
+              className="chart-tooltip-box"
+            />
+            <text
+              x="0"
+              y="3"
+              textAnchor="middle"
+              className="chart-tooltip-text"
+            >
+              {activePoint.item.label}: {activePoint.raw !== undefined ? strengthAnchors[activePoint.raw] : "Non valutato"}
+            </text>
+          </g>
+        )}
       </svg>
     </figure>
   );
@@ -4450,6 +4786,8 @@ function ChartBackground({
   strength = false,
   labelOffset,
   maxChars = 20,
+  onHoverAxis,
+  onToggleAxis,
 }: {
   count: number;
   cx: number;
@@ -4461,6 +4799,8 @@ function ChartBackground({
   strength?: boolean;
   labelOffset?: number;
   maxChars?: number;
+  onHoverAxis?: (index: number | null) => void;
+  onToggleAxis?: (index: number) => void;
 }) {
   const axes = Math.max(count, 1);
   const offset = labelOffset ?? (count > 10 ? 16 : 22);
@@ -4485,12 +4825,20 @@ function ChartBackground({
         const cos = Math.cos(pos.angle);
         const sin = Math.sin(pos.angle);
         const anchor = Math.abs(cos) < 0.08 ? "middle" : cos > 0 ? "start" : "end";
+        const interactionProps = onHoverAxis
+          ? {
+              onMouseEnter: () => onHoverAxis(index),
+              onMouseLeave: () => onHoverAxis(null),
+              onClick: () => onToggleAxis?.(index),
+              style: { cursor: "pointer" },
+            }
+          : {};
 
         if (sublabels) {
           const titleY = sin < -0.95 ? cy - radius - 34 : pos.y - 7;
           const subY = sin < -0.95 ? cy - radius - 18 : pos.y + 9;
           return (
-            <g key={`${label}-${index}`}>
+            <g key={`${label}-${index}`} {...interactionProps}>
               <line
                 x1={cx}
                 y1={cy}
@@ -4529,7 +4877,7 @@ function ChartBackground({
               : [pos.y - 6, pos.y + 7];
 
         return (
-          <g key={`${label}-${index}`}>
+          <g key={`${label}-${index}`} {...interactionProps}>
             <line
               x1={cx}
               y1={cy}

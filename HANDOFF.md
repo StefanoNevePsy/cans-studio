@@ -1,10 +1,6 @@
 # Handoff CANS Studio
 
-Stato verificato il 10 dicembre 2026. La correzione della demo parte dal commit
-`be8d737` sul branch `demo/scoring-integrity`. La versione pubblicata deriva
-ancora da `main` (`ff4a4f4` alla verifica). Controllare il branch e il remoto
-prima di intervenire: il workflow Pages pubblica al push su `main` e può
-essere avviato manualmente.
+Stato verificato l'11 dicembre 2026 sul branch `demo/scoring-integrity`. La correzione della demo parte dal commit `be8d737` e include l'ampliamento del caso demo di Luca e i miglioramenti di usabilità, grafici, stampa ed export. La versione pubblicata deriva ancora da `main` (`ff4a4f4` alla verifica). Controllare il branch e il remoto prima di intervenire: il workflow Pages pubblica al push su `main` e può essere avviato manualmente.
 
 ## Da dove partire
 
@@ -16,10 +12,13 @@ essere avviato manualmente.
    import dei manuali o distribuzione, eseguire anche `npm run build:demo`
    e ispezionare il contenuto di `dist`.
 4. `npm run dev` apre l'archivio locale e consente di entrare nella demo dal
-   pulsante **Apri demo di Nora**. Nora è predisposta per la fusione; Luca ha
-   due T finali e apre direttamente **Risultati finali**, da cui si passa al
-   **Confronto**. Per controllare l'artefatto destinato a Pages,
-   usare `npm run build:demo` seguito da `npm run preview`.
+   pulsante **Apri demo di Nora**. Nora è predisposta come bozza per provare
+   compilazione e fusione; Luca ha due T finali (`T0` e `T1`), ciascuno ottenuto
+   dalla fusione di 3 fonti (*Famiglia (madre)*, *Scuola (coordinatrice)*
+   parziale, *Colloquio clinico (Luca)*) con note per item, discordanze risolte
+   e sintesi d'équipe, così da mostrare **Risultati finali**, **Fusione**,
+   **Archivio** e **Confronto** (`T0 → T1`). Per controllare l'artefatto
+   destinato a Pages, usare `npm run build:demo` seguito da `npm run preview`.
 
 ## Regole da preservare
 
@@ -55,8 +54,11 @@ essere avviato manualmente.
   motivare la scelta e riaprire la bozza. Completare gli item applicabili
   prima di salvare il finale. Con Famiglia vuoto a T1, il confronto mostra
   «Non confrontabile».
-- **Ultime verifiche della correzione.** Sette test di regressione, build locale
-  e demo, flusso Nora in Edge a due larghezze e controllo degli asset pubblici.
+- **Ultime verifiche della correzione.** Otto test di regressione (`npm test`,
+  inclusa la verifica della fusione a 3 fonti di Luca), `npm run build` locale e
+  `npm run build:demo` con controllo che `dist/assets` escluda `itemDetails.json`.
+  Verifica visiva live via Chrome DevTools MCP non eseguita su questo host
+  perché il debug remoto di Chrome non era attivo (`DevToolsActivePort` assente).
   Il giro del backup automatico usa una copia fittizia cifrata dello schema v3.
 - **TCOM Italia.** Confermare le condizioni di inclusione in Transizione tra
   16 e 21 anni, le dieci righe della griglia rispetto agli otto item descritti
